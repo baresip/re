@@ -206,6 +206,7 @@ static const struct test tests[] = {
 	TEST(test_sip_param),
 	TEST(test_sip_parse),
 	TEST(test_sip_request_release),
+	TEST(test_sip_request_cancel_before_provisional),
 	TEST(test_sip_startline_dos),
 	TEST(test_sip_via),
 	TEST(test_sip_transp_conn_close),

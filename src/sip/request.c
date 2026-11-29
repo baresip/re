@@ -74,11 +74,13 @@ static void destructor(void *arg)
 		/* user does deref before request has completed */
 		*req->reqp = NULL;
 		req->reqp  = NULL;
+		req->sendh = NULL;
+		req->resph = NULL;
 
-		if (req->provrecv) {
-			req->sendh = NULL;
-			req->resph = NULL;
-			sip_request_cancel(mem_ref(req));
+		sip_request_cancel(req);
+
+		if (req->ct) {
+			mem_ref(req);
 			return;
 		}
 	}
@@ -973,7 +975,8 @@ void sip_request_cancel(struct sip_request *req)
 	req->canceled = true;
 
 	if (!req->provrecv) {
-		req->ct = mem_deref(req->ct);
+		if (!sip_ctrans_cancel_wait(req->ct))
+			req->ct = mem_deref(req->ct);
 		return;
 	}
 

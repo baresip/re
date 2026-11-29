@@ -850,6 +850,127 @@ out:
 }
 
 
+/* UAS that answers an INVITE with a delayed 180 and counts CANCELs */
+struct cancel_uas {
+	struct sip *sip;
+	struct sip_lsnr *lsnr;
+	struct sip_msg *invite;
+	struct tmr tmr;
+	unsigned n_invite;
+	unsigned n_cancel;
+	int err;
+};
+
+
+static void cancel_uas_ringing(void *arg)
+{
+	struct cancel_uas *uas = arg;
+
+	uas->err = sip_reply(uas->sip, uas->invite, 180, "Ringing");
+	if (uas->err)
+		re_cancel();
+}
+
+
+static bool cancel_uas_handler(const struct sip_msg *msg, void *arg)
+{
+	struct cancel_uas *uas = arg;
+
+	if (!pl_strcmp(&msg->met, "INVITE")) {
+
+		if (uas->n_invite++)
+			return true;
+
+		uas->invite = mem_ref((void *)msg);
+		tmr_start(&uas->tmr, 20, cancel_uas_ringing, uas);
+	}
+	else if (!pl_strcmp(&msg->met, "CANCEL")) {
+
+		++uas->n_cancel;
+
+		uas->err  = sip_reply(uas->sip, msg, 200, "OK");
+		uas->err |= sip_reply(uas->sip, uas->invite, 487,
+				      "Request Terminated");
+		re_cancel();
+	}
+
+	return true;
+}
+
+
+/*
+ * An INVITE canceled before any provisional response is canceled once the
+ * first provisional response arrives (RFC 3261 section 9.1)
+ */
+int test_sip_request_cancel_before_provisional(void)
+{
+	struct cancel_uas uas;
+	struct sip *sip = NULL;
+	struct sip_dialog *dlg = NULL;
+	struct sip_request *req = NULL;
+	struct sa laddr, uas_addr;
+	char uri[64];
+	int err;
+
+	memset(&uas, 0, sizeof(uas));
+	tmr_init(&uas.tmr);
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = sip_alloc(&uas.sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(uas.sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+	err = sip_transp_laddr(uas.sip, &uas_addr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+	err = sip_listen(&uas.lsnr, uas.sip, true, cancel_uas_handler, &uas);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "sip:bob@%J", &uas_addr);
+
+	err = sip_dialog_alloc(&dlg, uri, uri, NULL, "sip:alice@127.0.0.1",
+			       NULL, 0);
+	TEST_ERR(err);
+
+	err = sip_drequestf(&req, sip, true, "INVITE", dlg, 0, NULL, NULL,
+			    NULL, NULL, "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	sip_request_cancel(req);
+	req = mem_deref(req);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	TEST_ERR(uas.err);
+
+	ASSERT_EQ(1, uas.n_invite);
+	ASSERT_EQ(1, uas.n_cancel);
+
+out:
+	mem_deref(req);
+	mem_deref(dlg);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	tmr_cancel(&uas.tmr);
+	mem_deref(uas.invite);
+	mem_deref(uas.lsnr);
+	if (uas.sip) {
+		sip_close(uas.sip, false);
+		mem_deref(uas.sip);
+	}
+
+	return err;
+}
+
+
 int test_sip_transp_udp_sock(void)
 {
 	struct sip *sip = NULL;
