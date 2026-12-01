@@ -287,10 +287,12 @@ int srtp_encrypt(struct srtp *srtp, struct mbuf *mb)
 
 int srtp_decrypt(struct srtp *srtp, struct mbuf *mb)
 {
-	struct srtp_stream *strm;
+	struct srtp_stream tmp, *strm;
 	struct rtp_header hdr;
 	struct comp *comp;
 	uint64_t ix;
+	uint32_t roc;
+	uint16_t s_l;
 	size_t start;
 	int diff;
 	int err;
@@ -306,21 +308,26 @@ int srtp_decrypt(struct srtp *srtp, struct mbuf *mb)
 	if (err)
 		return err;
 
-	err = stream_get_seq(&strm, srtp, hdr.ssrc, hdr.seq);
-	if (err)
-		return err;
+	strm = stream_find(srtp, hdr.ssrc);
+	if (!strm) {
+		stream_tmp_init(&tmp, hdr.ssrc);
+		strm = &tmp;
+	}
 
-	diff = seq_diff(strm->s_l, hdr.seq);
+	roc = strm->roc;
+	s_l = strm->s_l_set ? strm->s_l : hdr.seq;
+
+	diff = seq_diff(s_l, hdr.seq);
 	if (diff > 32768)
 		return ETIMEDOUT;
 
 	/* Roll-Over Counter (ROC) */
 	if (diff <= -32768) {
-		strm->roc++;
-		strm->s_l = 0;
+		++roc;
+		s_l = 0;
 	}
 
-	ix = srtp_get_index(strm->roc, strm->s_l, hdr.seq);
+	ix = srtp_get_index(roc, s_l, hdr.seq);
 
 	if (comp->hmac) {
 		uint8_t tag_calc[SHA_DIGEST_LENGTH] = {0};
@@ -341,7 +348,7 @@ int srtp_decrypt(struct srtp *srtp, struct mbuf *mb)
 
 		mb->pos = mb->end = tag_start;
 
-		err = mbuf_write_u32(mb, htonl(strm->roc));
+		err = mbuf_write_u32(mb, htonl(roc));
 		if (err)
 			return err;
 
@@ -422,6 +429,18 @@ int srtp_decrypt(struct srtp *srtp, struct mbuf *mb)
 			return EALREADY;
 
 	}
+
+	if (strm == &tmp) {
+		err = stream_new(&strm, srtp, hdr.ssrc);
+		if (err)
+			return err;
+
+		strm->replay_rtp = tmp.replay_rtp;
+	}
+
+	strm->roc     = roc;
+	strm->s_l     = s_l;
+	strm->s_l_set = true;
 
 	if (hdr.seq > strm->s_l)
 		strm->s_l = hdr.seq;

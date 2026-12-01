@@ -925,6 +925,129 @@ static int test_srtcp_random(enum srtp_suite suite)
 }
 
 
+static int encode_rtp(struct mbuf *mb, uint32_t ssrc, uint16_t seq)
+{
+	struct rtp_header hdr;
+	int err;
+
+	memset(&hdr, 0, sizeof(hdr));
+
+	hdr.ver  = RTP_VERSION;
+	hdr.seq  = seq;
+	hdr.ssrc = ssrc;
+
+	mb->pos = mb->end = 0;
+	err  = rtp_hdr_encode(mb, &hdr);
+	err |= mbuf_write_mem(mb, fixed_payload, sizeof(fixed_payload));
+	mb->pos = 0;
+
+	return err;
+}
+
+
+static int test_srtp_unauth_state(enum srtp_suite suite)
+{
+	static const uint8_t key[32+14] = {
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+		0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+	};
+	const size_t key_len = get_keylen(suite) + get_saltlen(suite);
+	const uint32_t srcv[1] = {0x2001};
+	struct srtp *srtp_tx = NULL, *srtp_rx = NULL;
+	struct mbuf *mb;
+	uint32_t ssrc;
+	int e, err;
+
+	mb = mbuf_alloc(1024);
+	if (!mb)
+		return ENOMEM;
+
+	err  = srtp_alloc(&srtp_tx, suite, key, key_len, 0);
+	err |= srtp_alloc(&srtp_rx, suite, key, key_len, 0);
+	TEST_ERR(err);
+
+	/* forged SRTP packets with random SSRCs and a bogus tag */
+	for (ssrc = 0x1001; ssrc <= 0x1010; ssrc++) {
+
+		err = encode_rtp(mb, ssrc, 1);
+		TEST_ERR(err);
+
+		e = srtp_decrypt(srtp_rx, mb);
+		TEST_ASSERT(e != 0);
+		TEST_ASSERT(e != ENOSR);
+	}
+
+	/* forged 8-byte SRTCP packets with random SSRCs */
+	for (ssrc = 0x1101; ssrc <= 0x1110; ssrc++) {
+
+		mb->pos = mb->end = 0;
+		err  = mbuf_write_u32(mb, htonl(0x80c90001));
+		err |= mbuf_write_u32(mb, htonl(ssrc));
+		TEST_ERR(err);
+		mb->pos = 0;
+
+		e = srtcp_decrypt(srtp_rx, mb);
+		TEST_EQUALS(EBADMSG, e);
+	}
+
+	/* a legitimate new SRTP stream must still be accepted */
+	err = encode_rtp(mb, 0x2000, 100);
+	TEST_ERR(err);
+	err = srtp_encrypt(srtp_tx, mb);
+	TEST_ERR(err);
+	err = recv_srtp_packet(srtp_rx, mb);
+	TEST_ERR(err);
+
+	/* a legitimate new SRTCP stream must still be accepted */
+	mb->pos = mb->end = 0;
+	err = rtcp_encode(mb, RTCP_BYE, 1, srcv, "bye");
+	TEST_ERR(err);
+	mb->pos = 0;
+	err = srtcp_encrypt(srtp_tx, mb);
+	TEST_ERR(err);
+	mb->pos = 0;
+	err = srtcp_decrypt(srtp_rx, mb);
+	TEST_ERR(err);
+
+	/* forged packet on a known SSRC must not bump the ROC */
+	err = encode_rtp(mb, 0x2000, 100 + 32768);
+	TEST_ERR(err);
+	e = srtp_decrypt(srtp_rx, mb);
+	TEST_ASSERT(e != 0);
+
+	err = encode_rtp(mb, 0x2000, 101);
+	TEST_ERR(err);
+	err = srtp_encrypt(srtp_tx, mb);
+	TEST_ERR(err);
+	err = recv_srtp_packet(srtp_rx, mb);
+	TEST_ERR(err);
+
+	/* forged first packet must not seed the sequence number */
+	err = encode_rtp(mb, 0x3000, 40000);
+	TEST_ERR(err);
+	e = srtp_decrypt(srtp_rx, mb);
+	TEST_ASSERT(e != 0);
+
+	err = encode_rtp(mb, 0x3000, 1);
+	TEST_ERR(err);
+	err = srtp_encrypt(srtp_tx, mb);
+	TEST_ERR(err);
+	err = recv_srtp_packet(srtp_rx, mb);
+	TEST_ERR(err);
+
+ out:
+	mem_deref(srtp_tx);
+	mem_deref(srtp_rx);
+	mem_deref(mb);
+
+	return err;
+}
+
+
 static int test_srtp_unauth(enum srtp_suite suite, enum srtp_flags flags)
 {
 	struct srtp *srtp_tx, *srtp_rx;
@@ -1129,6 +1252,9 @@ int test_srtp(void)
 	err = test_srtp_random(SRTP_AES_CM_128_HMAC_SHA1_32);
 	TEST_ERR(err);
 
+	err = test_srtp_unauth_state(SRTP_AES_CM_128_HMAC_SHA1_80);
+	TEST_ERR(err);
+
 out:
 	return err;
 }
@@ -1206,6 +1332,9 @@ int test_srtp_gcm(void)
 	TEST_ERR(err);
 
 	err = test_srtp_random(SRTP_AES_128_GCM);
+	TEST_ERR(err);
+
+	err = test_srtp_unauth_state(SRTP_AES_128_GCM);
 	TEST_ERR(err);
 
 out:

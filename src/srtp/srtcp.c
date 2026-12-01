@@ -143,7 +143,7 @@ int srtcp_encrypt(struct srtp *srtp, struct mbuf *mb)
 int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 {
 	size_t start, eix_start, pld_start;
-	struct srtp_stream *strm;
+	struct srtp_stream tmp, *strm;
 	struct comp *rtcp;
 	uint32_t v, ix;
 	uint32_t ssrc;
@@ -160,14 +160,16 @@ int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 	if (err)
 		return err;
 
-	err = stream_get(&strm, srtp, ssrc);
-	if (err)
-		return err;
-
 	pld_start = mb->pos;
 
 	if (mbuf_get_left(mb) < (4 + rtcp->tag_len))
 		return EBADMSG;
+
+	strm = stream_find(srtp, ssrc);
+	if (!strm) {
+		stream_tmp_init(&tmp, ssrc);
+		strm = &tmp;
+	}
 
 	/* Read out E-Bit, SRTCP-index and Authentication Tag */
 	eix_start = mb->end - (4 + rtcp->tag_len);
@@ -279,6 +281,14 @@ int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 			return err;
 
 		mb->end = tag_start;
+	}
+
+	if (strm == &tmp) {
+		err = stream_new(&strm, srtp, ssrc);
+		if (err)
+			return err;
+
+		strm->replay_rtcp = tmp.replay_rtcp;
 	}
 
 	mb->pos = start;
