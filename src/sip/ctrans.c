@@ -417,11 +417,6 @@ int sip_ctrans_cancel(struct sip_ctrans *ct)
 }
 
 
-/*
- * An INVITE canceled before any provisional response must not be canceled
- * yet (RFC 3261 section 9.1). Stop retransmitting it and keep the
- * transaction until a provisional response arrives or Timer B fires.
- */
 bool sip_ctrans_cancel_wait(struct sip_ctrans *ct)
 {
 	if (!ct || !ct->invite || ct->state != CALLING)
