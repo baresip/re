@@ -1048,6 +1048,62 @@ static int test_srtp_unauth_state(enum srtp_suite suite)
 }
 
 
+/* a replayed SRTCP packet must be rejected */
+static int test_srtcp_replay(enum srtp_suite suite, enum srtp_flags flags)
+{
+	static const uint8_t key[32+14] = {
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22,
+		0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+		0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44,
+	};
+	const size_t key_len = get_keylen(suite) + get_saltlen(suite);
+	const uint32_t srcv[1] = {SSRC};
+	struct srtp *srtp_tx = NULL, *srtp_rx = NULL;
+	struct mbuf *mb1, *mb2;
+	int e, err;
+
+	mb1 = mbuf_alloc(1024);
+	mb2 = mbuf_alloc(1024);
+	if (!mb1 || !mb2) {
+		err = ENOMEM;
+		goto out;
+	}
+
+	err  = srtp_alloc(&srtp_tx, suite, key, key_len, flags);
+	err |= srtp_alloc(&srtp_rx, suite, key, key_len, flags);
+	TEST_ERR(err);
+
+	err = rtcp_encode(mb1, RTCP_BYE, 1, srcv, "bye");
+	TEST_ERR(err);
+
+	mb1->pos = 0;
+	err = srtcp_encrypt(srtp_tx, mb1);
+	TEST_ERR(err);
+
+	/* keep a copy of the encrypted packet */
+	err = mbuf_write_mem(mb2, mb1->buf, mb1->end);
+	TEST_ERR(err);
+	mb2->pos = 0;
+
+	err = srtcp_decrypt(srtp_rx, mb1);
+	TEST_ERR(err);
+
+	e = srtcp_decrypt(srtp_rx, mb2);
+	TEST_EQUALS(EALREADY, e);
+
+ out:
+	mem_deref(srtp_tx);
+	mem_deref(srtp_rx);
+	mem_deref(mb1);
+	mem_deref(mb2);
+
+	return err;
+}
+
+
 static int test_srtp_unauth(enum srtp_suite suite, enum srtp_flags flags)
 {
 	struct srtp *srtp_tx, *srtp_rx;
@@ -1299,6 +1355,9 @@ int test_srtcp(void)
 	err = test_srtcp_random(SRTP_AES_CM_128_HMAC_SHA1_32);
 	TEST_ERR(err);
 
+	err = test_srtcp_replay(SRTP_AES_CM_128_HMAC_SHA1_80, 0);
+	TEST_ERR(err);
+
 out:
 	return err;
 }
@@ -1368,6 +1427,15 @@ int test_srtcp_gcm(void)
 	TEST_ERR(err);
 
 	err = test_srtcp_random(SRTP_AES_128_GCM);
+	TEST_ERR(err);
+
+	err = test_srtcp_replay(SRTP_AES_128_GCM, 0);
+	TEST_ERR(err);
+
+	err = test_srtcp_replay(SRTP_AES_256_GCM, 0);
+	TEST_ERR(err);
+
+	err = test_srtcp_replay(SRTP_AES_128_GCM, SRTP_UNENCRYPTED_SRTCP);
 	TEST_ERR(err);
 
 out:
