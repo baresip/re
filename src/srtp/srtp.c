@@ -362,7 +362,7 @@ int srtp_decrypt(struct srtp *srtp, struct mbuf *mb)
 		mb->pos = pld_start;
 		mb->end = tag_start;
 
-		if (0 != memcmp(tag_calc, tag_pkt, comp->tag_len))
+		if (0 != mem_seccmp(tag_calc, tag_pkt, comp->tag_len))
 			return EAUTH;
 
 		/*

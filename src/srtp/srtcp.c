@@ -6,6 +6,7 @@
 #include <string.h>
 #include <re_types.h>
 #include <re_fmt.h>
+#include <re_mem.h>
 #include <re_mbuf.h>
 #include <re_list.h>
 #include <re_hmac.h>
@@ -199,7 +200,7 @@ int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 		if (err)
 			return err;
 
-		if (0 != memcmp(tag, tag_pkt, rtcp->tag_len))
+		if (0 != mem_seccmp(tag, tag_pkt, rtcp->tag_len))
 			return EAUTH;
 
 		/*
