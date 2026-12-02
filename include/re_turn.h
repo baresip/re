@@ -31,3 +31,4 @@ int turnc_add_perm(struct turnc *turnc, const struct sa *peer,
 		   turnc_perm_h *ph, void *arg);
 int turnc_add_chan(struct turnc *turnc, const struct sa *peer,
 		   turnc_chan_h *ch, void *arg);
+bool turnc_chan_exists(const struct turnc *turnc, const struct sa *peer);
