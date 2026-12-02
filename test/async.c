@@ -158,6 +158,38 @@ out:
 }
 
 
+static void cancel_callback(int err, void *arg)
+{
+	(void)err;
+
+	re_thread_async_cancel(1);
+	mem_deref(arg);
+
+	re_cancel();
+}
+
+
+static int test_re_thread_async_cancel_cb(void)
+{
+	int err;
+
+	err = re_thread_async_init(2);
+	TEST_ERR(err);
+
+	/* the callback owns arg, and cancels its own id */
+	err = re_thread_async_id(1, NULL, cancel_callback,
+				 mem_zalloc(sizeof(int), NULL));
+	TEST_ERR(err);
+
+	err = re_main_timeout(200);
+	TEST_ERR(err);
+
+out:
+	re_thread_async_close();
+	return err;
+}
+
+
 int test_async(void)
 {
 	int err;
@@ -166,6 +198,9 @@ int test_async(void)
 	TEST_ERR(err);
 
 	err = test_re_thread_async_cancel();
+	TEST_ERR(err);
+
+	err = test_re_thread_async_cancel_cb();
 	TEST_ERR(err);
 
 out:
