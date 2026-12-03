@@ -84,6 +84,7 @@ struct re {
 	int sig;                     /**< Last caught signal                */
 	struct tmrl *tmrl;           /**< List of timers                    */
 	struct re_fhs *fhsld;        /**< fhs single-linked delete list     */
+	bool fd_closed;              /**< fd_close() called while polling   */
 #ifdef HAVE_SELECT
 	struct re_fhs **fhsl;        /**< Select fhs pointer list           */
 #endif
@@ -724,6 +725,7 @@ struct re_fhs *fd_close(struct re_fhs *fhs)
 	re->fhsld = fhs;
 
 	--re->nfds;
+	re->fd_closed = true;
 
 	return NULL;
 }
@@ -794,6 +796,7 @@ static int fd_poll(struct re *re)
 #endif
 		tv.tv_usec = (uint32_t) (to % 1000) * 1000;
 
+		re->fd_closed = false;
 		re_unlock(re);
 		n = select(max_fd_plus_1, &rfds, &wfds, &efds,
 			   to ? &tv : NULL);
@@ -1074,7 +1077,9 @@ int re_main(re_signal_h *signalh)
 
 #endif
 #ifdef WIN32
-			if (WSAEINVAL == err) {
+			/* WSAENOTSOCK: fd_close() by another thread */
+			if (WSAEINVAL == err ||
+			    (WSAENOTSOCK == err && re->fd_closed)) {
 				tmr_poll(re->tmrl);
 				continue;
 			}
