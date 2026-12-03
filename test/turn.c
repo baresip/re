@@ -480,6 +480,10 @@ static int test_turn_param(const char *addr, bool use_chan)
 	TEST_ASSERT(tt->turnsrv->n_allocate >= 1);
 	TEST_EQUALS(2, tt->n_peer_recv);
 
+	TEST_EQUALS(use_chan, turnc_chan_exists(tt->turnc, &tt->peer));
+	TEST_ASSERT(!turnc_chan_exists(tt->turnc, NULL));
+	TEST_ASSERT(!turnc_chan_exists(NULL, &tt->peer));
+
 	if (use_chan) {
 		TEST_ASSERT(tt->turnsrv->n_chanbind >= 1);
 		TEST_ASSERT(tt->turnsrv->n_raw >= 1);
@@ -551,6 +555,10 @@ static int test_turn_param_tcp(const char *addr, bool use_chan)
 
 	TEST_ASSERT(tt->turnsrv->n_allocate >= 1);
 	TEST_EQUALS(2, tt->n_peer_recv);
+
+	TEST_EQUALS(use_chan, turnc_chan_exists(tt->turnc, &tt->peer));
+	TEST_ASSERT(!turnc_chan_exists(tt->turnc, NULL));
+	TEST_ASSERT(!turnc_chan_exists(NULL, &tt->peer));
 
 	if (use_chan) {
 		TEST_ASSERT(tt->turnsrv->n_chanbind >= 1);
