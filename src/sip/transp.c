@@ -923,9 +923,6 @@ static void websock_estab_handler(void *arg)
 	struct le *le;
 	int err;
 
-	re_printf("<%p> %s websock established to %J\n",
-		  conn, sip_transp_name(conn->tp), &conn->paddr);
-
 	conn->established = true;
 
 	err = tcp_conn_local_get(websock_tcp(conn->websock_conn),
@@ -1015,7 +1012,6 @@ static void websock_close_handler(int err, void *arg)
 {
 	struct sip_conn *conn = arg;
 
-	re_printf("sip: websock connection closed (%m)\n", err);
 	conn_close(conn, err ? err : ECONNRESET);
 	mem_deref(conn);
 }
