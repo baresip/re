@@ -1589,14 +1589,14 @@ static int session_new_cb(struct ssl_st *ssl, SSL_SESSION *sess)
 		return 0;
 	}
 
-	if (tls_session_update_cache(tc, sess))
-		return 0;
-
 	if (!SSL_SESSION_set_ex_data(sess, 0, tc->tls)) {
 		DEBUG_WARNING("%s: SSL_SESSION_set_ex_data failed.\n",
 			__func__);
 		return 0;
 	}
+
+	if (tls_session_update_cache(tc, sess))
+		return 0;
 
 	/* openssl will increments reference counter of sess on 1 */
 	return 1;
