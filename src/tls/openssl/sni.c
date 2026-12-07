@@ -69,35 +69,33 @@ static bool x509_match_alt_name(X509 *x509, const char *sni)
 	if (!gs)
 		return false;
 
+	astr = ASN1_IA5STRING_new();
+	if (!astr)
+		goto out;
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+	if (!ASN1_STRING_set1_string(astr, sni))
+		goto out;
+#else
+	if (!ASN1_STRING_set(astr, sni, -1))
+		goto out;
+#endif
+
+	octet = a2i_IPADDRESS(sni);
+
 	for (int i = 0; i < sk_GENERAL_NAME_num(gs); i++) {
 		GENERAL_NAME *g = sk_GENERAL_NAME_value(gs, i);
 
 		if (g->type == GEN_DNS) {
-			astr = ASN1_IA5STRING_new();
-			if (!astr)
-				goto out;
-#if OPENSSL_VERSION_NUMBER >= 0x40100000L
-			if (!ASN1_STRING_set1_string(astr, sni))
-				goto out;
-#else
-			if (!ASN1_STRING_set(astr, sni, -1))
-				goto out;
-#endif
-
 			if (!ASN1_STRING_cmp(astr, g->d.dNSName)) {
 				match = true;
 				break;
 			}
 		}
-		else if (g->type == GEN_IPADD) {
-			octet = a2i_IPADDRESS(sni);
-			if (!octet)
-				break;
+		else if (g->type == GEN_IPADD && octet) {
 			if (!ASN1_OCTET_STRING_cmp(octet, g->d.iPAddress)) {
 				match = true;
 				break;
 			}
-			ASN1_OCTET_STRING_free(octet);
 		}
 	}
 
