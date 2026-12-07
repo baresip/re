@@ -838,6 +838,24 @@ int test_sip_request_release(void)
 	ASSERT_TRUE(req == NULL);
 	ASSERT_EQ(1, mem_nrefs(mb));
 
+	/* Repeated cancellation must be safe before release. */
+	err = sip_request(&req, sip, true, "OPTIONS", -1, uri, -1, &route, mb,
+			  0, NULL, NULL, NULL);
+	TEST_ERR(err);
+	sip_request_cancel(req);
+	sip_request_cancel(req);
+	mem_deref(req);
+	ASSERT_TRUE(req == NULL);
+	ASSERT_EQ(1, mem_nrefs(mb));
+
+	/* Releasing an INVITE before a response must free it too. */
+	err = sip_request(&req, sip, true, "INVITE", -1, uri, -1, &route, mb,
+			  0, NULL, NULL, NULL);
+	TEST_ERR(err);
+	mem_deref(req);
+	ASSERT_TRUE(req == NULL);
+	ASSERT_EQ(1, mem_nrefs(mb));
+
 out:
 	mem_deref(req);
 	mem_deref(mb);
@@ -1385,6 +1403,7 @@ int test_sip_dns_cancel(void)
 			    "Content-Length: 0\r\n\r\n");
 	TEST_ERR(err);
 
+	sip_request_cancel(req);
 	sip_request_cancel(req);
 
 	err = re_main_timeout(500);
