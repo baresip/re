@@ -973,7 +973,8 @@ void sip_request_cancel(struct sip_request *req)
 	req->canceled = true;
 
 	if (!req->provrecv) {
-		req->ct = mem_deref(req->ct);
+		if (str_cmp(req->met, "INVITE"))
+			req->ct = mem_deref(req->ct);
 		return;
 	}
 
