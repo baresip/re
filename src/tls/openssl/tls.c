@@ -2013,10 +2013,8 @@ int tls_set_certificate_chain_pem(struct tls *tls, const char *chain,
 
 	leaf_cert = sk_X509_shift(cert_stack);
 	long ok = SSL_CTX_use_certificate(tls->ctx, leaf_cert);
-	if (ok <= 0) {
-		X509_free(leaf_cert);
+	if (ok <= 0)
 		goto out;
-	}
 
 	if (sk_X509_num(cert_stack)) {
 		ok = SSL_CTX_clear_chain_certs(tls->ctx);
