@@ -55,15 +55,18 @@ static void tmr_handler(void *arg)
 
 	if (!sess->terminated) {
 		if (reply->scode < 200 && !sess->established) {
-			(void)sip_reply(sess->sip, reply->msg, 504,
-					"Timeout");
+			(void)sip_treply(&sess->st, sess->sip, reply->msg,
+					 504, "Timeout");
+			if (reply->awaiting_prack)
+				--sess->prack_waiting_cnt;
 		}
 		else {
 			sess->established = true;
-			mem_deref(reply);
-			sipsess_terminate(sess, ETIMEDOUT, NULL);
-			return;
 		}
+
+		mem_deref(reply);
+		sipsess_terminate(sess, ETIMEDOUT, NULL);
+		return;
 	}
 	else {
 		mem_deref(reply);
