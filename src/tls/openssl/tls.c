@@ -1589,14 +1589,14 @@ static int session_new_cb(struct ssl_st *ssl, SSL_SESSION *sess)
 		return 0;
 	}
 
-	if (tls_session_update_cache(tc, sess))
-		return 0;
-
 	if (!SSL_SESSION_set_ex_data(sess, 0, tc->tls)) {
 		DEBUG_WARNING("%s: SSL_SESSION_set_ex_data failed.\n",
 			__func__);
 		return 0;
 	}
+
+	if (tls_session_update_cache(tc, sess))
+		return 0;
 
 	/* openssl will increments reference counter of sess on 1 */
 	return 1;
@@ -2013,10 +2013,8 @@ int tls_set_certificate_chain_pem(struct tls *tls, const char *chain,
 
 	leaf_cert = sk_X509_shift(cert_stack);
 	long ok = SSL_CTX_use_certificate(tls->ctx, leaf_cert);
-	if (ok <= 0) {
-		X509_free(leaf_cert);
+	if (ok <= 0)
 		goto out;
-	}
 
 	if (sk_X509_num(cert_stack)) {
 		ok = SSL_CTX_clear_chain_certs(tls->ctx);
