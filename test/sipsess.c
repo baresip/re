@@ -563,6 +563,905 @@ static void conn_transfer_handler(const struct sip_msg *msg, void *arg)
 }
 
 
+enum cancel_when {
+	HANGUP_ON_INVITE,
+	HANGUP_ON_PROGRESS,
+	HANGUP_ON_ANSWER,
+	HANGUP_ON_OFFER
+};
+
+
+enum cancel_reply {
+	REPLY_RINGING,
+	REPLY_TRYING,
+	REPLY_SDP,
+	REPLY_RELIABLE,
+	REPLY_REJECT,
+	REPLY_AUTH,
+	REPLY_REDIRECT,
+	REPLY_ACCEPT,
+	REPLY_NONE
+};
+
+
+enum cancel_finish {
+	FINISH_NORMAL,
+	FINISH_SHUTDOWN,
+	FINISH_TRANSPORT
+};
+
+
+/* Defaults: hang up on INVITE, send 180, and finish normally. */
+struct cancel_scenario {
+	const char *name;
+	enum cancel_when hangup;
+	enum cancel_reply reply;
+	enum cancel_finish finish;
+	bool no_offer;
+	bool prack_pending;
+	bool accept_after_prack;
+	bool barrier;
+	bool expect_cancel;
+};
+
+
+struct cancel_test {
+	struct sip *peer;
+	struct sipsess *sess;
+	const struct sip_msg *invite;
+	struct sa peer_addr;
+	struct tmr done;
+	const struct cancel_scenario *scenario;
+	bool prack;
+	bool hungup;
+	bool provisional;
+	bool received_progress;
+	bool cancel;
+	bool ack;
+	bool bye;
+	bool close_after_ack;
+	bool barrier_done;
+	bool callback;
+	bool exited;
+	int err;
+};
+
+
+static void cancel_hangup(struct cancel_test *t)
+{
+	t->sess = mem_deref(t->sess);
+	t->hungup = !t->sess;
+}
+
+
+static int cancel_check_reject_answer(const struct sip_msg *msg)
+{
+	struct sdp_session *sdp = NULL;
+	struct mbuf *offer = NULL;
+	struct sa addr;
+	struct le *le;
+	int err;
+
+	if (!mbuf_get_left(msg->mb))
+		return EPROTO;
+
+	(void)sa_set_str(&addr, "127.0.0.1", 0);
+	err = sdp_session_alloc(&sdp, &addr);
+	if (err)
+		goto out;
+
+	err = make_sdp(&offer, sdp_b);
+	if (err)
+		goto out;
+
+	err = sdp_decode(sdp, offer, true);
+	if (err)
+		goto out;
+
+	err = sdp_decode(sdp, msg->mb, false);
+	if (err)
+		goto out;
+
+	if (list_count(sdp_session_medial(sdp, false)) != 2) {
+		err = EBADMSG;
+		goto out;
+	}
+
+	for (le = sdp_session_medial(sdp, false)->head; le; le = le->next) {
+		const struct sdp_media *media = le->data;
+
+		/* Decoding the answer clears formats from the seeded offer. */
+		if (!sdp_media_format_lst(media, false)->head ||
+		    sdp_media_rport(media)) {
+			err = EPROTO;
+			break;
+		}
+	}
+out:
+	mem_deref(sdp);
+	mem_deref(offer);
+	return err;
+}
+
+
+int test_sipsess_cancel_reject_answer(void)
+{
+	static const char session[] = "v=0\r\n"
+		"o=bob 2808844564 2808844564 IN IP4 5.6.7.8\r\n"
+		"s=-\r\n"
+		"c=IN IP4 5.6.7.8\r\n"
+		"t=0 0\r\n";
+	static const struct {
+		const char *media;
+		bool session;
+		bool valid;
+	} cases[] = {
+		{"", false, false},
+		{"", true, false},
+		{"m=audio 0 RTP/AVP 0\r\n", true, false},
+		{"m=video 0 RTP/AVP 32\r\n", true, false},
+		{"m=audio 0 RTP/AVP 0\r\n"
+		 "m=video 0 RTP/AVP 32\r\n", true, true},
+		{"m=audio 0 RTP/AVP\r\n"
+		 "m=video 0 RTP/AVP 32\r\n", true, false},
+		{"m=audio 0 RTP/AVP 0\r\n"
+		 "m=video 0 RTP/AVP\r\n", true, false},
+		{"m=audio 49174 RTP/AVP 0\r\n"
+		 "m=video 0 RTP/AVP 32\r\n", true, false},
+		{"m=audio 0 RTP/AVP 0\r\n"
+		 "m=video 49170 RTP/AVP 32\r\n", true, false},
+	};
+	struct sip_msg msg = {0};
+	int err = 0;
+
+	msg.mb = mbuf_alloc(256);
+	if (!msg.mb)
+		return ENOMEM;
+
+	for (size_t i = 0; i < RE_ARRAY_SIZE(cases); ++i) {
+		mbuf_rewind(msg.mb);
+		if (cases[i].session) {
+			err = mbuf_write_str(msg.mb, session);
+			TEST_ERR(err);
+		}
+
+		err = mbuf_write_str(msg.mb, cases[i].media);
+		TEST_ERR(err);
+		mbuf_set_pos(msg.mb, 0);
+		err = cancel_check_reject_answer(&msg);
+		if (err == ENOMEM)
+			goto out;
+
+		ASSERT_EQ(cases[i].valid, !err);
+		err = 0;
+	}
+
+out:
+	mem_deref(msg.mb);
+	return err;
+}
+
+
+static void cancel_callback(const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+	(void)msg;
+
+	t->callback = true;
+}
+
+
+static int cancel_answer(const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+	(void)msg;
+
+	if (t->scenario->hangup == HANGUP_ON_ANSWER) {
+		cancel_hangup(t);
+		return EPROTO;
+	}
+
+	t->callback = true;
+	return 0;
+}
+
+
+static int cancel_offer(struct mbuf **descp, const struct sip_msg *msg,
+			void *arg)
+{
+	(void)descp;
+	(void)msg;
+	cancel_hangup(arg);
+	return EPROTO;
+}
+
+
+static void cancel_close(int err, const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+	(void)err;
+	(void)msg;
+
+	t->callback = true;
+}
+
+
+static void cancel_progress(const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+	(void)msg;
+
+	if (t->scenario->hangup == HANGUP_ON_PROGRESS && !t->hungup)
+		cancel_hangup(t);
+	else if (!t->hungup && (t->scenario->hangup == HANGUP_ON_ANSWER ||
+			       t->scenario->hangup == HANGUP_ON_OFFER))
+		return;
+	else
+		t->callback = true;
+}
+
+
+static void cancel_watchdog(void *arg)
+{
+	(void)arg;
+
+	re_cancel();
+}
+
+
+static void cancel_exit(void *arg)
+{
+	struct cancel_test *t = arg;
+
+	t->exited = true;
+	re_cancel();
+}
+
+
+static int cancel_check_ack_packet(const uint8_t *pkt, size_t len)
+{
+	struct sip_msg *msg = NULL;
+	struct mbuf *mb = mbuf_alloc(len);
+	int err;
+
+	if (!mb)
+		return ENOMEM;
+
+	err = mbuf_write_mem(mb, pkt, len);
+	mb->pos = 0;
+
+	if (!err)
+		err = sip_msg_decode(&msg, mb);
+
+	if (!err)
+		err = cancel_check_reject_answer(msg);
+
+	mem_deref(msg);
+	mem_deref(mb);
+	return err;
+}
+
+
+static void cancel_trace(bool tx, enum sip_transp tp, const struct sa *src,
+			 const struct sa *dst, const uint8_t *pkt, size_t len,
+			 void *arg)
+{
+	struct cancel_test *t = arg;
+	(void)tp;
+	(void)src;
+	(void)dst;
+
+	if (tx && len >= 7 && !memcmp(pkt, "CANCEL ", 7) &&
+	    (!t->provisional || !t->received_progress)) {
+		t->err = EPROTO;
+		re_cancel();
+	}
+
+	if (!tx && len >= 8 && !memcmp(pkt, "SIP/2.0 ", 8) &&
+	    len > 8 && pkt[8] == '1')
+		t->received_progress = true;
+
+	if (tx && t->hungup && len >= 7 && !memcmp(pkt, "INVITE ", 7) &&
+	    !t->invite) {
+		t->err = EPROTO;
+		re_cancel();
+	}
+
+	/* Check the outgoing ACK as well as the one received by the peer. */
+	if (tx && t->scenario->reply == REPLY_ACCEPT &&
+	    t->scenario->no_offer && len >= 4 &&
+	    !memcmp(pkt, "ACK ", 4)) {
+		t->err = cancel_check_ack_packet(pkt, len);
+		if (t->err)
+			re_cancel();
+	}
+
+	if (!tx && t->bye && len >= 11 &&
+	    !memcmp(pkt, "SIP/2.0 200", 11))
+		tmr_start(&t->done, 0, cancel_watchdog, NULL);
+}
+
+
+static void cancel_barrier(int err, const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+
+	if (err || !msg || msg->scode != 200)
+		t->err = err ? err : EPROTO;
+
+	t->barrier_done = true;
+	re_cancel();
+}
+
+
+static int cancel_reply_invite(
+	struct cancel_test *t, const struct sip_msg *msg,
+	enum cancel_reply reply
+) {
+	uint16_t code;
+	bool provisional = false;
+	int err;
+
+	switch (reply) {
+	case REPLY_NONE:
+		re_cancel();
+		return 0;
+
+	case REPLY_REJECT:
+	case REPLY_AUTH:
+	case REPLY_REDIRECT:
+		code = reply == REPLY_REJECT ? 486 :
+		       reply == REPLY_AUTH ? 401 : 302;
+		return sip_replyf(t->peer, msg, code, "Rejected",
+				  "Contact: <sip:b@%J>\r\n"
+				  "WWW-Authenticate: Digest realm=\"test\", "
+				  "nonce=\"test\"\r\n"
+				  "Content-Length: 0\r\n\r\n", &t->peer_addr);
+
+	case REPLY_ACCEPT:
+	case REPLY_SDP:
+	case REPLY_RELIABLE:
+		provisional = reply != REPLY_ACCEPT;
+		err = sip_replyf(t->peer, msg, provisional ? 180 : 200,
+				 provisional ? "Ringing" : "OK",
+				 "Contact: <sip:b@%J>\r\n"
+				 "%s"
+				 "Content-Type: application/sdp\r\n"
+				 "Content-Length: %zu\r\n\r\n%s",
+				 &t->peer_addr, reply == REPLY_RELIABLE ?
+				 "Require: 100rel\r\nRSeq: 1\r\n" : "",
+				 strlen(sdp_b), sdp_b);
+		break;
+
+	case REPLY_RINGING:
+	case REPLY_TRYING:
+		provisional = true;
+		err = sip_reply(t->peer, msg,
+				reply == REPLY_TRYING ? 100 : 180,
+				"Progress");
+		break;
+
+	default:
+		return EINVAL;
+	}
+
+	if (!err && provisional)
+		t->provisional = true;
+
+	return err;
+}
+
+
+static int cancel_handle_invite(struct cancel_test *t,
+				const struct sip_msg *msg)
+{
+	if (t->invite) {
+		/* Retransmissions must not start a new logical transaction. */
+		return pl_cmp(&msg->via.branch, &t->invite->via.branch) ?
+			EPROTO : 0;
+	}
+
+	t->invite = mem_ref((void *)msg);
+	if (t->scenario->hangup == HANGUP_ON_INVITE)
+		cancel_hangup(t);
+
+	return cancel_reply_invite(t, msg, t->scenario->reply);
+}
+
+
+static bool cancel_matches_invite(const struct sip_msg *msg,
+				  const struct sip_msg *invite)
+{
+	return invite &&
+		!pl_cmp(&msg->via.branch, &invite->via.branch) &&
+		!pl_cmp(&msg->callid, &invite->callid) &&
+		!pl_cmp(&msg->ruri, &invite->ruri) &&
+		!pl_cmp(&msg->from.val, &invite->from.val) &&
+		!pl_cmp(&msg->to.val, &invite->to.val) &&
+		msg->cseq.num == invite->cseq.num &&
+		sa_cmp(&msg->src, &invite->src, SA_ALL) &&
+		sa_cmp(&msg->dst, &invite->dst, SA_ALL);
+}
+
+
+static int cancel_reply_final(struct cancel_test *t)
+{
+	if (t->scenario->accept_after_prack)
+		return cancel_reply_invite(t, t->invite, REPLY_ACCEPT);
+
+	return sip_reply(t->peer, t->invite, 487, "Request Terminated");
+}
+
+
+static int cancel_handle_cancel(struct cancel_test *t,
+				const struct sip_msg *msg)
+{
+	int err;
+
+	if (!t->hungup || !t->provisional ||
+	    !cancel_matches_invite(msg, t->invite))
+		return EPROTO;
+
+	t->cancel = true;
+	err = sip_reply(t->peer, msg, 200, "OK");
+	/* Reliable progress must be PRACKed before the final INVITE reply. */
+	if (!err && (t->scenario->reply != REPLY_RELIABLE || t->prack))
+		err = cancel_reply_final(t);
+	return err;
+}
+
+
+static int cancel_handle_prack(struct cancel_test *t,
+			       const struct sip_msg *msg)
+{
+	int err = 0;
+
+	if (!t->invite)
+		return EPROTO;
+
+	t->prack = msg->rack.rel_seq == 1 &&
+		   msg->rack.cseq == t->invite->cseq.num &&
+		   !pl_strcmp(&msg->rack.met, "INVITE");
+	if (!t->prack)
+		return EPROTO;
+
+	if (t->scenario->no_offer) {
+		err = cancel_check_reject_answer(msg);
+		if (err)
+			return err;
+	}
+
+	if (!t->scenario->prack_pending)
+		err = sip_reply(t->peer, msg, 200, "OK");
+	/* CANCEL and PRACK may arrive in either order. */
+	if (!err && t->cancel)
+		err = cancel_reply_final(t);
+	return err;
+}
+
+
+static int cancel_handle_ack(struct cancel_test *t, const struct sip_msg *msg)
+{
+	t->ack = t->invite &&
+		 !pl_cmp(&msg->callid, &t->invite->callid) &&
+		 msg->cseq.num == t->invite->cseq.num;
+	if (t->scenario->reply == REPLY_ACCEPT && t->scenario->no_offer) {
+		int err = cancel_check_reject_answer(msg);
+		if (err)
+			return err;
+	}
+
+	if (t->scenario->accept_after_prack && mbuf_get_left(msg->mb))
+		return EPROTO;
+
+	if (!t->close_after_ack && t->scenario->reply != REPLY_ACCEPT &&
+	    !t->scenario->accept_after_prack) {
+		t->ack = t->ack && !pl_cmp(&msg->via.branch,
+					   &t->invite->via.branch);
+		re_cancel();
+	}
+	return 0;
+}
+
+
+static bool cancel_peer_handler(const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+	int err = 0;
+
+	if (!pl_strcmp(&msg->met, "INVITE"))
+		err = cancel_handle_invite(t, msg);
+	else if (!pl_strcmp(&msg->met, "CANCEL"))
+		err = cancel_handle_cancel(t, msg);
+	else if (!pl_strcmp(&msg->met, "PRACK") &&
+		 t->scenario->reply == REPLY_RELIABLE)
+		err = cancel_handle_prack(t, msg);
+	else if (!pl_strcmp(&msg->met, "ACK"))
+		err = cancel_handle_ack(t, msg);
+	else if (!pl_strcmp(&msg->met, "BYE") &&
+		 (t->scenario->reply == REPLY_ACCEPT ||
+		  t->scenario->accept_after_prack)) {
+		t->bye = true;
+		err = sip_reply(t->peer, msg, 200, "OK");
+	}
+	else if (!pl_strcmp(&msg->met, "OPTIONS") && t->close_after_ack)
+		err = sip_reply(t->peer, msg, 200, "OK");
+
+	if (err) {
+		t->err = err;
+		re_cancel();
+	}
+
+	return true;
+}
+
+
+static int cancel_wait(struct cancel_test *t, struct tmr *watchdog)
+{
+	int err;
+
+	tmr_start(watchdog, 1000, cancel_watchdog, NULL);
+	err = re_main_timeout(2000);
+	return err ? err : t->err;
+}
+
+
+static int cancel_retry_barrier(struct cancel_test *t, struct sip *sip,
+				const char *uri, struct tmr *watchdog)
+{
+	struct sip_request *barrier = NULL;
+	int err;
+
+	t->close_after_ack = true;
+	err = sip_requestf(&barrier, sip, true, "OPTIONS", uri,
+			   NULL, NULL, NULL, cancel_barrier, t,
+			   "To: <sip:b@localhost>\r\n"
+			   "From: <sip:a@localhost>;tag=barrier\r\n"
+			   "Call-ID: barrier\r\n"
+			   "CSeq: 1 OPTIONS\r\n"
+			   "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	/* The peer answers OPTIONS after any queued retry. */
+	err = cancel_wait(t, watchdog);
+	TEST_ERR(err);
+	ASSERT_TRUE(!barrier);
+	ASSERT_TRUE(t->barrier_done);
+
+out:
+	mem_deref(barrier);
+	return err;
+}
+
+
+static int cancel_test_run(const struct cancel_scenario *scenario,
+			   enum sip_transp tp)
+{
+	struct cancel_test t = {0};
+	struct sip *sip = NULL;
+	struct sipsess_sock *sock = NULL;
+	struct sip_lsnr *lsnr = NULL;
+	struct tmr watchdog;
+	struct sa addr;
+	char uri[128];
+	sipsess_offer_h *offerh = NULL;
+	int err;
+
+	tmr_init(&watchdog);
+	tmr_init(&t.done);
+	if (test_mode == TEST_MEMORY)
+		return ESKIPPED;
+
+	t.scenario = scenario;
+	if (scenario->hangup == HANGUP_ON_OFFER)
+		offerh = cancel_offer;
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "caller", cancel_exit, &t);
+	TEST_ERR(err);
+
+	sip_set_trace_handler(sip, cancel_trace);
+	err = sip_alloc(&t.peer, NULL, 32, 32, 32, "peer", NULL, NULL);
+	TEST_ERR(err);
+	err = sa_set_str(&addr, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, tp, &addr);
+	TEST_ERR(err);
+	err = sip_transp_add(t.peer, tp, &addr);
+	TEST_ERR(err);
+	err = sip_transp_laddr(t.peer, &addr, tp, NULL);
+	TEST_ERR(err);
+	t.peer_addr = addr;
+	err = sip_listen(&lsnr, t.peer, true, cancel_peer_handler, &t);
+	TEST_ERR(err);
+	err = sipsess_listen(&sock, sip, 32, NULL, NULL);
+	TEST_ERR(err);
+	re_snprintf(uri, sizeof(uri), "sip:b@%J%s", &addr,
+		    sip_transp_param(tp));
+	err = sipsess_connect(&t.sess, sock, uri, NULL, "sip:a@127.0.0.1",
+			      "a", NULL, 0, "application/sdp", NULL, NULL,
+			      false, NULL,
+			      t.scenario->no_offer ? NULL : desc_handler_a,
+			      offerh, cancel_answer,
+			      cancel_progress, cancel_callback, NULL, NULL,
+			      cancel_close,
+			      &t, t.scenario->reply == REPLY_RELIABLE ?
+			      "Supported: 100rel\r\n" : NULL);
+	TEST_ERR(err);
+
+	err = cancel_wait(&t, &watchdog);
+	TEST_ERR(err);
+	ASSERT_TRUE(t.invite != NULL);
+	ASSERT_TRUE(t.hungup);
+	if (t.scenario->finish == FINISH_SHUTDOWN) {
+		ASSERT_EQ(2, mem_nrefs(sock));
+		sip_close(sip, true);
+	}
+	else if (t.scenario->finish == FINISH_TRANSPORT) {
+		t.invite = mem_deref((void *)t.invite);
+		sip_transp_flush(t.peer);
+		sip_close(sip, false);
+		err = cancel_wait(&t, &watchdog);
+		TEST_ERR(err);
+		ASSERT_TRUE(t.exited);
+	}
+	else {
+		ASSERT_TRUE(t.ack);
+		ASSERT_TRUE(t.cancel == t.scenario->expect_cancel);
+		ASSERT_TRUE(t.provisional == t.scenario->expect_cancel);
+		ASSERT_TRUE(t.scenario->reply != REPLY_RELIABLE || t.prack);
+		ASSERT_TRUE((t.scenario->reply != REPLY_ACCEPT &&
+			     !t.scenario->accept_after_prack) || t.bye);
+		if (t.scenario->barrier) {
+			err = cancel_retry_barrier(&t, sip, uri, &watchdog);
+			TEST_ERR(err);
+		}
+	}
+
+	if (t.err) {
+		err = t.err;
+		goto out;
+	}
+
+	ASSERT_TRUE(!t.callback);
+	if (t.scenario->prack_pending) {
+		ASSERT_EQ(2, mem_nrefs(sock));
+		sip_close(sip, true);
+	}
+
+	ASSERT_EQ(1, mem_nrefs(sock));
+
+out:
+	tmr_cancel(&watchdog);
+	tmr_cancel(&t.done);
+	mem_deref(t.sess);
+	mem_deref((void *)t.invite);
+	mem_deref(lsnr);
+	mem_deref(sock);
+	if (sip) {
+		sip_close(sip, true);
+		mem_deref(sip);
+	}
+
+	if (t.peer) {
+		sip_close(t.peer, true);
+		mem_deref(t.peer);
+	}
+
+	if (err && err != ESKIPPED)
+		DEBUG_WARNING("cancel %s (%s) failed (%m)\n", t.scenario->name,
+			      sip_transp_name(tp), err);
+	return err;
+}
+
+
+int test_sipsess_cancel_early(void)
+{
+	static const struct cancel_scenario scenario = {
+		.name = "early", .expect_cancel = true,
+	};
+	int err = cancel_test_run(&scenario, SIP_TRANSP_UDP);
+	return err ? err : cancel_test_run(&scenario, SIP_TRANSP_TCP);
+}
+
+
+int test_sipsess_cancel_reliable(void)
+{
+	static const struct cancel_scenario cases[] = {
+		{
+			.name = "reliable", .reply = REPLY_RELIABLE,
+			.expect_cancel = true,
+		},
+		{
+			.name = "reliable after progress",
+			.hangup = HANGUP_ON_PROGRESS, .reply = REPLY_RELIABLE,
+			.expect_cancel = true,
+		},
+		{
+			.name = "answer error", .hangup = HANGUP_ON_ANSWER,
+			.reply = REPLY_RELIABLE, .expect_cancel = true,
+		},
+		{
+			.name = "reliable offer", .reply = REPLY_RELIABLE,
+			.no_offer = true, .expect_cancel = true,
+		},
+		{
+			.name = "offer error", .hangup = HANGUP_ON_OFFER,
+			.reply = REPLY_RELIABLE, .no_offer = true,
+			.expect_cancel = true,
+		},
+		{
+			.name = "repeated offer", .reply = REPLY_RELIABLE,
+			.no_offer = true, .accept_after_prack = true,
+			.expect_cancel = true,
+		},
+		{
+			.name = "PRACK pending", .reply = REPLY_RELIABLE,
+			.prack_pending = true, .expect_cancel = true,
+		},
+	};
+
+	for (size_t i = 0; i < RE_ARRAY_SIZE(cases); ++i) {
+		int err = cancel_test_run(&cases[i], SIP_TRANSP_UDP);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
+
+int test_sipsess_cancel_paths(void)
+{
+	static const struct cancel_scenario cases[] = {
+		{
+			.name = "trying", .reply = REPLY_TRYING,
+			.expect_cancel = true,
+		},
+		{
+			.name = "after progress", .hangup = HANGUP_ON_PROGRESS,
+			.expect_cancel = true,
+		},
+		{.name = "rejected", .reply = REPLY_REJECT},
+		{
+			.name = "authentication", .reply = REPLY_AUTH,
+			.barrier = true,
+		},
+		{
+			.name = "redirect", .reply = REPLY_REDIRECT,
+			.barrier = true,
+		},
+		{.name = "accepted", .reply = REPLY_ACCEPT},
+		{
+			.name = "accepted offer", .reply = REPLY_ACCEPT,
+			.no_offer = true,
+		},
+		{
+			.name = "shutdown", .reply = REPLY_NONE,
+			.finish = FINISH_SHUTDOWN,
+		},
+		{
+			.name = "SDP", .reply = REPLY_SDP,
+			.expect_cancel = true,
+		},
+		{
+			.name = "SDP after progress",
+			.hangup = HANGUP_ON_PROGRESS,
+			.reply = REPLY_SDP, .expect_cancel = true,
+		},
+	};
+	static const struct cancel_scenario transport = {
+		.name = "transport", .reply = REPLY_NONE,
+		.finish = FINISH_TRANSPORT,
+	};
+	int err;
+
+	for (size_t i = 0; i < RE_ARRAY_SIZE(cases); ++i) {
+		err = cancel_test_run(&cases[i], SIP_TRANSP_UDP);
+		if (err)
+			return err;
+	}
+
+	return cancel_test_run(&transport, SIP_TRANSP_TCP);
+}
+
+
+static bool cancel_unexpected_invite(const struct sip_msg *msg, void *arg)
+{
+	struct cancel_test *t = arg;
+	(void)msg;
+
+	t->err = EPROTO;
+	re_cancel();
+	return true;
+}
+
+
+int test_sipsess_cancel_dns(void)
+{
+	static const struct cancel_scenario dns_scenario = {.name = "DNS"};
+	struct cancel_test t = {0};
+	struct sip *sip = NULL;
+	struct sipsess_sock *sock = NULL;
+	struct sip_lsnr *lsnr = NULL;
+	struct dns_server *dns = NULL;
+	struct dnsc *dnsc = NULL;
+	struct sa addr;
+	char uri[128];
+	int err;
+
+	if (test_mode == TEST_MEMORY)
+		return ESKIPPED;
+
+	t.scenario = &dns_scenario;
+	err = sip_alloc(&t.peer, NULL, 32, 32, 32, "peer", NULL, NULL);
+	TEST_ERR(err);
+	err = sa_set_str(&addr, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = sip_transp_add(t.peer, SIP_TRANSP_UDP, &addr);
+	TEST_ERR(err);
+	err = sip_transp_laddr(t.peer, &addr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+	err = sip_listen(&lsnr, t.peer, true, cancel_unexpected_invite, &t);
+	TEST_ERR(err);
+	err = dns_server_alloc(&dns, "127.0.0.1");
+	TEST_ERR(err);
+	err = dns_server_add_a(dns, "example.com", sa_in(&addr), 1);
+	TEST_ERR(err);
+	err = dnsc_alloc(&dnsc, NULL, &dns->addr, 1);
+	TEST_ERR(err);
+	err = sip_alloc(&sip, dnsc, 32, 32, 32, "caller", cancel_exit, &t);
+	TEST_ERR(err);
+	sip_set_trace_handler(sip, cancel_trace);
+	sa_set_port(&addr, 0);
+	err = sip_transp_add(sip, SIP_TRANSP_UDP, &addr);
+	TEST_ERR(err);
+	err = sipsess_listen(&sock, sip, 32, NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_laddr(t.peer, &addr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+	re_snprintf(uri, sizeof(uri), "sip:b@example.com:%u", sa_port(&addr));
+	err = sipsess_connect(&t.sess, sock, uri, NULL, "sip:a@127.0.0.1",
+			      "a", NULL, 0, "application/sdp", NULL, NULL,
+			      false, NULL, desc_handler_a, NULL, NULL,
+			      cancel_progress, cancel_callback, NULL, NULL,
+			      cancel_close, &t, NULL);
+	TEST_ERR(err);
+	cancel_hangup(&t);
+	ASSERT_TRUE(!t.sess);
+	sip_close(sip, false);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+
+	if (t.err) {
+		err = t.err;
+		goto out;
+	}
+
+	ASSERT_TRUE(t.exited);
+	ASSERT_TRUE(!t.callback);
+	ASSERT_EQ(1, mem_nrefs(sock));
+
+out:
+	mem_deref(t.sess);
+	mem_deref(sock);
+	mem_deref(lsnr);
+	if (sip) {
+		sip_close(sip, true);
+		mem_deref(sip);
+	}
+
+	if (t.peer) {
+		sip_close(t.peer, true);
+		mem_deref(t.peer);
+	}
+
+	mem_deref(dnsc);
+	mem_deref(dns);
+	return err;
+}
+
+
 int test_sipsess(void)
 {
 	struct test test;
@@ -654,9 +1553,15 @@ int test_sipsess(void)
 	ASSERT_TRUE(!sipsess_ack_pending(test.b));
 	ASSERT_TRUE(test.sdp_state == ANSWER_RECEIVED);
 
-	/* "a" hangs up, "b" gets the Reason of the BYE */
+	/* Hang up with a re-INVITE pending. */
 	err = sipsess_set_close_headers(test.a,
 					"Reason: Q.850;cause=16\r\n");
+	TEST_ERR(err);
+	err = make_sdp(&test.desc, sdp_a);
+	TEST_ERR(err);
+	test.answr_a = false;
+	err = sipsess_modify(test.a, test.desc);
+	test.desc = mem_deref(test.desc);
 	TEST_ERR(err);
 	test.a = mem_deref(test.a);
 
@@ -664,6 +1569,8 @@ int test_sipsess(void)
 	TEST_ERR(err);
 
 	ASSERT_EQ(ECONNRESET, test.err);
+	ASSERT_TRUE(!test.answr_a);
+	ASSERT_TRUE(!sipsess_ack_pending(test.b));
 	TEST_STRCMP("Q.850;cause=16", 14,
 		    test.close_reason, str_len(test.close_reason));
 
