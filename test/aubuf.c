@@ -371,6 +371,7 @@ static int test_aubuf_live_trim(bool live)
 		err = aubuf_write_auframe(ab, &af);
 		TEST_ERR(err);
 	}
+
 	aubuf_read_auframe(ab, &af);
 	TEST_EQUALS((live ? 1 : 3) * frame, aubuf_cur_size(ab));
 
@@ -379,6 +380,7 @@ static int test_aubuf_live_trim(bool live)
 		err = aubuf_write_auframe(ab, &af);
 		TEST_ERR(err);
 	}
+
 	TEST_EQUALS(4 * frame, aubuf_cur_size(ab));
 	aubuf_read_auframe(ab, &af);
 	TEST_EQUALS((live ? 1 : 3) * frame, aubuf_cur_size(ab));
@@ -389,19 +391,21 @@ static int test_aubuf_live_trim(bool live)
 		err = aubuf_write_auframe(ab, &af);
 		TEST_ERR(err);
 	}
+
 	aubuf_read_auframe(ab, &af);
 	TEST_EQUALS((live ? 1 : 2) * frame, aubuf_cur_size(ab));
 
-	/* an underrun makes the read after refilling trim again in live
-	 * mode; started keeps its meaning and stays set */
+	/* underrun test */
 	while (aubuf_cur_size(ab) >= frame)
 		aubuf_read_auframe(ab, &af);
+
 	aubuf_read_auframe(ab, &af);
 	TEST_ASSERT(aubuf_started(ab));
 	for (int i = 0; i < 4; i++) {
 		err = aubuf_write_auframe(ab, &af);
 		TEST_ERR(err);
 	}
+
 	aubuf_read_auframe(ab, &af);
 	TEST_EQUALS((live ? 1 : 3) * frame, aubuf_cur_size(ab));
 
@@ -411,7 +415,7 @@ static int test_aubuf_live_trim(bool live)
 }
 
 
-static int test_aubuf_nonlive_underrun(void)
+static int test_aubuf_underrun(bool live)
 {
 	struct aubuf *ab = NULL;
 	int16_t sampv[160] = {0};
@@ -419,18 +423,27 @@ static int test_aubuf_nonlive_underrun(void)
 	const size_t frame = sizeof(sampv);
 	int err;
 
-	err = aubuf_alloc(&ab, 0, 8 * frame);
+	err = aubuf_alloc(&ab, 2 * frame, 8 * frame);
 	TEST_ERR(err);
 
-	aubuf_set_live(ab, false);
+	aubuf_set_live(ab, live);
 	auframe_init(&af, AUFMT_S16LE, sampv, 160, 8000, 1);
 
-	/* a non-live buffer (file playback) is emptied on underrun, the
-	 * remaining half frame is read out */
+	for (int i = 0; i < 2; i++) {
+		err = aubuf_write_auframe(ab, &af);
+		TEST_ERR(err);
+	}
+
+	aubuf_read_auframe(ab, &af);
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS(0, aubuf_cur_size(ab));
+
+	/* half a frame left: live keeps it for the refill, non-live (file
+	 * playback) reads it out */
 	err = aubuf_write_samp(ab, sampv, 80);
 	TEST_ERR(err);
 	aubuf_read_auframe(ab, &af);
-	TEST_EQUALS(0, aubuf_cur_size(ab));
+	TEST_EQUALS(live ? frame / 2 : 0, aubuf_cur_size(ab));
 
  out:
 	mem_deref(ab);
@@ -457,7 +470,10 @@ int test_aubuf(void)
 	err = test_aubuf_resize();
 	TEST_ERR(err);
 
-	err = test_aubuf_nonlive_underrun();
+	err = test_aubuf_underrun(false);
+	TEST_ERR(err);
+
+	err = test_aubuf_underrun(true);
 	TEST_ERR(err);
 
 	err = test_aubuf_live_trim(false);
