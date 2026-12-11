@@ -193,7 +193,7 @@ void aubuf_set_live(struct aubuf *ab, bool live)
 		return;
 
 	ab->live = live;
-	ab->trim = live && (ab->trim || !ab->started);
+	ab->trim = live && !ab->started;
 }
 
 
