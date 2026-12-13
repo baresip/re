@@ -451,6 +451,7 @@ int test_load_file(struct mbuf *mb, const char *filename);
 int test_write_file(struct mbuf *mb, const char *filename);
 void test_set_datapath(const char *path);
 const char *test_datapath(void);
+const char *test_datafile(char *path, size_t sz, const char *file);
 bool test_ipv6_supported(void);
 
 

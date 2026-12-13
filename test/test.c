@@ -1158,6 +1158,13 @@ const char *test_datapath(void)
 }
 
 
+const char *test_datafile(char *path, size_t sz, const char *file)
+{
+	re_snprintf(path, sz, "%s/%s", datapath, file);
+	return path;
+}
+
+
 int test_integration(const char *name, bool verbose)
 {
 	size_t i;
