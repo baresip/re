@@ -444,3 +444,11 @@ int tls_add_certf(struct tls *tls, const char *certf, const char *host)
 	(void)host;
 	return ENOSYS;
 }
+
+
+const char *tls_sni_cert_host(const struct tls *tls, const char *sni)
+{
+	(void)tls;
+	(void)sni;
+	return NULL;
+}
