@@ -6,6 +6,8 @@
 #   server-interm.pem    Leaf retest.server.org + key + intermediate CA
 #   client-interm.pem    Leaf retest.client.org + key + intermediate CA
 #   server-verifyhost.pem Self-signed retest.server.org with IP:127.0.0.1 SAN
+#   server-altname.pem   Self-signed, CN matches no test SNI; only SAN
+#                        entries (mixed IP/DNS) can match
 #
 # Hostnames must be in subjectAltName: OpenSSL >= 4.1 no longer falls back
 # to the subject CN for hostname verification.
@@ -87,6 +89,14 @@ genkey verifyhost.key
 	-addext "basicConstraints=critical,CA:TRUE" \
 	-out verifyhost.pem
 
+# Self-signed cert whose CN never matches, for SNI subjectAltName matching
+genkey altname.key
+"$OPENSSL" req -new -x509 -sha256 -key altname.key \
+	-subj "$SUBJ/CN=Mr Retest Alt Name" -days $DAYS \
+	-addext "subjectAltName=IP:10.0.0.1,DNS:alt1.retest.org,IP:127.0.0.1,DNS:alt2.retest.org" \
+	-addext "basicConstraints=critical,CA:TRUE" \
+	-out altname.pem
+
 # Sanity check
 "$OPENSSL" verify -CAfile root.pem -untrusted interm.pem \
 	-verify_hostname retest.server.org server.pem
@@ -94,10 +104,13 @@ genkey verifyhost.key
 	-verify_hostname retest.client.org client.pem
 "$OPENSSL" verify -CAfile verifyhost.pem \
 	-verify_hostname retest.server.org verifyhost.pem
+"$OPENSSL" verify -CAfile altname.pem \
+	-verify_hostname alt2.retest.org altname.pem
 
 cp root.pem "$OUT/root-ca.pem"
 cat server.pem server.key interm.pem > "$OUT/server-interm.pem"
 cat client.pem client.key interm.pem > "$OUT/client-interm.pem"
 cat verifyhost.pem verifyhost.key   > "$OUT/server-verifyhost.pem"
+cat altname.pem altname.key         > "$OUT/server-altname.pem"
 
 echo "Certificates written to $OUT"

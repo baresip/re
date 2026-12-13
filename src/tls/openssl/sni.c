@@ -151,6 +151,25 @@ struct tls_cert *tls_cert_for_sni(const struct tls *tls, const char *sni)
 }
 
 
+/**
+ * Get the host of the certificate that SNI handling would select
+ *
+ * @param tls TLS Context
+ * @param sni Server Name Indication (DNS name or IP address)
+ *
+ * @return Host or NULL if no certificate matches
+ */
+const char *tls_sni_cert_host(const struct tls *tls, const char *sni)
+{
+	if (!tls)
+		return NULL;
+
+	struct tls_cert *uc = tls_cert_for_sni(tls, sni);
+
+	return uc ? tls_cert_host(uc) : NULL;
+}
+
+
 static int ssl_servername_handler(SSL *ssl, int *al, void *arg)
 {
 	struct tls *tls	= arg;
