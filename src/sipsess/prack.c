@@ -98,7 +98,7 @@ static void prack_resp_handler(int err, const struct sip_msg *msg, void *arg)
 		case 408:
 		case 491:
 			tmr_start(&req->tmr, req->sess->owner ? 3000 : 1000,
-				  tmr_handler, req);
+				  tmr_handler, prack);
 			return;
 		case 500:
 			hdr = sip_msg_hdr(msg, SIP_HDR_RETRY_AFTER);
@@ -106,7 +106,7 @@ static void prack_resp_handler(int err, const struct sip_msg *msg, void *arg)
 				break;
 
 			tmr_start(&req->tmr, pl_u32(&hdr->val) * 1000,
-				  tmr_handler, req);
+				  tmr_handler, prack);
 			return;
 		}
 	}

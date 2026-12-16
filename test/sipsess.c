@@ -81,6 +81,7 @@ struct test {
 	int progr_ret_code;
 	int answ_ret_code;
 	int ack_cnt;
+	int prack_cnt;
 	bool upd_a;
 	bool upd_b;
 	struct mbuf *desc;
@@ -1824,7 +1825,28 @@ out:
 }
 
 
-int test_sipsess_100rel_supported(void)
+static bool prack_retry_handler(const struct sip_msg *msg, void *arg)
+{
+	int err;
+	struct test *test = arg;
+
+	if (pl_strcmp(&msg->met, "PRACK"))
+		return false;
+
+	if (++test->prack_cnt > 1)
+		return false;
+
+	err = sip_replyf(test->sip, msg, 500, "Server Internal Error",
+			 "Retry-After: 0\r\n"
+			 "Content-Length: 0\r\n\r\n");
+	if (err)
+		abort_test(test, err);
+
+	return true;
+}
+
+
+static int sipsess_100rel_supported(bool retry_prack)
 {
 	struct test test;
 	struct sa laddr;
@@ -1832,6 +1854,7 @@ int test_sipsess_100rel_supported(void)
 	int err;
 	uint16_t port;
 	char *callid;
+	struct sip_lsnr *lsnr = NULL;
 
 	memset(&test, 0, sizeof(test));
 
@@ -1852,6 +1875,12 @@ int test_sipsess_100rel_supported(void)
 	TEST_ERR(err);
 
 	port = sa_port(&laddr);
+
+	if (retry_prack) {
+		err = sip_listen(&lsnr, test.sip, true, prack_retry_handler,
+				 &test);
+		TEST_ERR(err);
+	}
 
 	err = sipsess_listen(&test.sock, test.sip, 32, conn_handler,
 			     &test);
@@ -1893,9 +1922,12 @@ int test_sipsess_100rel_supported(void)
 	ASSERT_TRUE(test.rel100_state_b & REL100_SUPPORTED);
 	ASSERT_TRUE((test.rel100_state_b & REL100_REQUIRE) == 0);
 	ASSERT_TRUE(test.sdp_state == EARLY_CONFIRMED);
+	if (retry_prack)
+		ASSERT_EQ(2, test.prack_cnt);
 
 out:
 	tmr_cancel(&test.ans_tmr);
+	mem_deref(lsnr);
 	test.a = mem_deref(test.a);
 	test.b = mem_deref(test.b);
 
@@ -1908,6 +1940,18 @@ out:
 	mem_deref(test.desc);
 
 	return err;
+}
+
+
+int test_sipsess_100rel_supported(void)
+{
+	return sipsess_100rel_supported(false);
+}
+
+
+int test_sipsess_100rel_prack_retry(void)
+{
+	return sipsess_100rel_supported(true);
 }
 
 
