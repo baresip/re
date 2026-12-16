@@ -352,6 +352,105 @@ out:
 }
 
 
+static int test_aubuf_live_trim(bool live)
+{
+	struct aubuf *ab = NULL;
+	int16_t sampv[160] = {0};
+	struct auframe af;
+	const size_t frame = sizeof(sampv);
+	int err;
+
+	err = aubuf_alloc(&ab, 2 * frame, 4 * frame);
+	TEST_ERR(err);
+
+	aubuf_set_live(ab, live);
+	auframe_init(&af, AUFMT_S16LE, sampv, 160, 8000, 1);
+
+	/* first read trims to wish_sz in live mode */
+	for (int i = 0; i < 4; i++) {
+		err = aubuf_write_auframe(ab, &af);
+		TEST_ERR(err);
+	}
+
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS((live ? 1 : 3) * frame, aubuf_cur_size(ab));
+
+	/* an overrun makes the next read trim again in live mode */
+	for (int i = 0; i < 4; i++) {
+		err = aubuf_write_auframe(ab, &af);
+		TEST_ERR(err);
+	}
+
+	TEST_EQUALS(4 * frame, aubuf_cur_size(ab));
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS((live ? 1 : 3) * frame, aubuf_cur_size(ab));
+
+	/* a flush is a fresh start: the next read trims in live mode */
+	aubuf_flush(ab);
+	for (int i = 0; i < 3; i++) {
+		err = aubuf_write_auframe(ab, &af);
+		TEST_ERR(err);
+	}
+
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS((live ? 1 : 2) * frame, aubuf_cur_size(ab));
+
+	/* underrun test */
+	while (aubuf_cur_size(ab) >= frame)
+		aubuf_read_auframe(ab, &af);
+
+	aubuf_read_auframe(ab, &af);
+	TEST_ASSERT(aubuf_started(ab));
+	for (int i = 0; i < 4; i++) {
+		err = aubuf_write_auframe(ab, &af);
+		TEST_ERR(err);
+	}
+
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS((live ? 1 : 3) * frame, aubuf_cur_size(ab));
+
+ out:
+	mem_deref(ab);
+	return err;
+}
+
+
+static int test_aubuf_underrun(bool live)
+{
+	struct aubuf *ab = NULL;
+	int16_t sampv[160] = {0};
+	struct auframe af;
+	const size_t frame = sizeof(sampv);
+	int err;
+
+	err = aubuf_alloc(&ab, 2 * frame, 8 * frame);
+	TEST_ERR(err);
+
+	aubuf_set_live(ab, live);
+	auframe_init(&af, AUFMT_S16LE, sampv, 160, 8000, 1);
+
+	for (int i = 0; i < 2; i++) {
+		err = aubuf_write_auframe(ab, &af);
+		TEST_ERR(err);
+	}
+
+	aubuf_read_auframe(ab, &af);
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS(0, aubuf_cur_size(ab));
+
+	/* half a frame left: live keeps it for the refill, non-live (file
+	 * playback) reads it out */
+	err = aubuf_write_samp(ab, sampv, 80);
+	TEST_ERR(err);
+	aubuf_read_auframe(ab, &af);
+	TEST_EQUALS(live ? frame / 2 : 0, aubuf_cur_size(ab));
+
+ out:
+	mem_deref(ab);
+	return err;
+}
+
+
 int test_aubuf(void)
 {
 	int err;
@@ -369,6 +468,18 @@ int test_aubuf(void)
 	TEST_ERR(err);
 
 	err = test_aubuf_resize();
+	TEST_ERR(err);
+
+	err = test_aubuf_underrun(false);
+	TEST_ERR(err);
+
+	err = test_aubuf_underrun(true);
+	TEST_ERR(err);
+
+	err = test_aubuf_live_trim(false);
+	TEST_ERR(err);
+
+	err = test_aubuf_live_trim(true);
 	TEST_ERR(err);
 
 out:
