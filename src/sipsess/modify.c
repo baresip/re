@@ -30,7 +30,6 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 				  void *arg)
 {
 	struct sipsess *sess = arg;
-	const struct sip_hdr *hdr;
 	struct mbuf *desc = NULL;
 	bool sdp;
 
@@ -107,11 +106,10 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 			return;
 
 		case 500:
-			hdr = sip_msg_hdr(msg, SIP_HDR_RETRY_AFTER);
-			if (!hdr)
+			if (!sip_msg_hdr(msg, SIP_HDR_RETRY_AFTER))
 				break;
 
-			tmr_start(&sess->tmr, pl_u32(&hdr->val) * 1000,
+			tmr_start(&sess->tmr, sipsess_retry_after(msg),
 				  tmr_handler, sess);
 			return;
 		}

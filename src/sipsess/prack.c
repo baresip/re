@@ -56,7 +56,6 @@ static void prack_resp_handler(int err, const struct sip_msg *msg, void *arg)
 {
 	struct sipsess_prack *prack = arg;
 	struct sipsess_request *req = prack->req;
-	const struct sip_hdr *hdr;
 
 	if (!msg || err || sip_request_loops(&req->ls, msg->scode))
 		goto out;
@@ -101,11 +100,10 @@ static void prack_resp_handler(int err, const struct sip_msg *msg, void *arg)
 				  tmr_handler, req);
 			return;
 		case 500:
-			hdr = sip_msg_hdr(msg, SIP_HDR_RETRY_AFTER);
-			if (!hdr)
+			if (!sip_msg_hdr(msg, SIP_HDR_RETRY_AFTER))
 				break;
 
-			tmr_start(&req->tmr, pl_u32(&hdr->val) * 1000,
+			tmr_start(&req->tmr, sipsess_retry_after(msg),
 				  tmr_handler, req);
 			return;
 		}
