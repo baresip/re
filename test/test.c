@@ -231,6 +231,7 @@ static const struct test tests[] = {
 	TEST(test_sipsess_100rel_answer_not_allowed),
 	TEST(test_sipsess_100rel_caller_require),
 	TEST(test_sipsess_100rel_supported),
+	TEST(test_sipsess_ack_retransmitted_2xx),
 	TEST(test_sipsess_blind_transfer),
 	TEST(test_sipsess_cancel_early),
 	TEST(test_sipsess_cancel_dns),
