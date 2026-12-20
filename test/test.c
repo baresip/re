@@ -237,6 +237,7 @@ static const struct test tests[] = {
 	TEST(test_sipsess_cancel_reliable),
 	TEST(test_sipsess_cancel_reject_answer),
 	TEST(test_sipsess_cancel_paths),
+	TEST(test_sipsess_reinvite_retry_after),
 	TEST(test_sipsess_reject),
 	TEST(test_sipsess_update_no_sdp),
 	TEST(test_sipsess_update_uac),

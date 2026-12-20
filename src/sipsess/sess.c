@@ -3,6 +3,7 @@
  *
  * Copyright (C) 2010 Creytiv.com
  */
+#include <ctype.h>
 #include <re_types.h>
 #include <re_mem.h>
 #include <re_mbuf.h>
@@ -364,6 +365,36 @@ bool sipsess_refresh_allowed(const struct sipsess *sess)
 bool sipsess_ack_pending(const struct sipsess *sess)
 {
 	return sess && sess->replyl.head ? true : false;
+}
+
+
+/**
+ * Get the delay requested by a Retry-After header, in milliseconds
+ *
+ * The header value is delta-seconds, optionally followed by a comment
+ * (RFC 3261 section 20.33), e.g. FreeSWITCH sends
+ * "Retry-After: 7 (Overlapping Requests)". Only the leading digits are
+ * read; pl_u32() would return 0 for the whole value and the request would
+ * be re-sent at once.
+ *
+ * @param msg SIP message holding the Retry-After header
+ *
+ * @return Delay in milliseconds, or 0 if no Retry-After header is present
+ */
+uint32_t sipsess_retry_after(const struct sip_msg *msg)
+{
+	const struct sip_hdr *hdr = sip_msg_hdr(msg, SIP_HDR_RETRY_AFTER);
+	struct pl secs;
+
+	if (!hdr)
+		return 0;
+
+	secs = hdr->val;
+	secs.l = 0;
+	while (secs.l < hdr->val.l && isdigit((unsigned char)secs.p[secs.l]))
+		++secs.l;
+
+	return secs.l ? pl_u32(&secs) * 1000 : 0;
 }
 
 
