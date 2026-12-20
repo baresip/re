@@ -21,11 +21,11 @@
 struct sipsess_ack {
 	struct le he;
 	struct tmr tmr;
-	struct sa dst;
 	struct sip_request *req;
 	struct sip_dialog *dlg;
-	struct mbuf *mb;
-	enum sip_transp tp;
+	struct sip_auth *auth;
+	char *ctype;
+	struct mbuf *desc;
 	uint32_t cseq;
 };
 
@@ -38,7 +38,9 @@ static void destructor(void *arg)
 	tmr_cancel(&ack->tmr);
 	mem_deref(ack->req);
 	mem_deref(ack->dlg);
-	mem_deref(ack->mb);
+	mem_deref(ack->auth);
+	mem_deref(ack->ctype);
+	mem_deref(ack->desc);
 }
 
 
@@ -55,13 +57,11 @@ static int send_handler(enum sip_transp tp, struct sa *src,
 			struct mbuf **contp, void *arg)
 {
 	struct sipsess_ack *ack = arg;
+	(void)tp;
 	(void)src;
+	(void)dst;
+	(void)mb;
 	(void)contp;
-
-	mem_deref(ack->mb);
-	ack->mb = mem_ref(mb);
-	ack->dst = *dst;
-	ack->tp  = tp;
 
 	tmr_start(&ack->tmr, 64 * SIP_T1, tmr_handler, ack);
 
@@ -95,7 +95,15 @@ int sipsess_ack(struct sipsess_sock *sock, struct sip_dialog *dlg,
 		    &ack->he, ack);
 
 	ack->dlg  = mem_ref(dlg);
+	ack->auth = mem_ref(auth);
+	ack->desc = mem_ref(desc);
 	ack->cseq = cseq;
+
+	if (desc && ctype) {
+		err = str_dup(&ack->ctype, ctype);
+		if (err)
+			goto out;
+	}
 
 	err = sip_drequestf(&ack->req, sock->sip, false, "ACK", dlg, cseq,
 			    auth, send_handler, resp_handler, ack,
@@ -135,9 +143,17 @@ static bool cmp_handler(struct le *le, void *arg)
 }
 
 
+/**
+ * Answer a retransmitted 2xx response with a new copy of its ACK
+ *
+ * The send handler only sees the supplementary-header buffer, not the
+ * finished request, so the ACK is built again from what it was built
+ * from the first time (RFC 3261 section 13.2.2.4).
+ */
 int sipsess_ack_again(struct sipsess_sock *sock, const struct sip_msg *msg)
 {
 	struct sipsess_ack *ack;
+	int err;
 
 	ack = list_ledata(hash_lookup(sock->ht_ack,
 				      hash_joaat_pl(&msg->callid),
@@ -145,5 +161,12 @@ int sipsess_ack_again(struct sipsess_sock *sock, const struct sip_msg *msg)
 	if (!ack)
 		return ENOENT;
 
-	return sip_send(sock->sip, NULL, ack->tp, &ack->dst, ack->mb);
+	err = sipsess_ack(sock, ack->dlg, ack->cseq, ack->auth, ack->ctype,
+			  ack->desc);
+	if (err)
+		return err;
+
+	mem_deref(ack);
+
+	return 0;
 }
