@@ -344,6 +344,7 @@ int test_sipsess_cancel_reliable(void);
 int test_sipsess_cancel_reject_answer(void);
 int test_sipsess_cancel_paths(void);
 int test_sipsess_cancel_dns(void);
+int test_sipsess_reinvite_retry_after(void);
 int test_sipsess_reject(void);
 int test_sipsess_blind_transfer(void);
 int test_sipsess_100rel_caller_require(void);

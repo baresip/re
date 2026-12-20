@@ -81,6 +81,9 @@ struct test {
 	int progr_ret_code;
 	int answ_ret_code;
 	int ack_cnt;
+	int reinvite_cnt;
+	uint64_t reinvite_refused_at;
+	uint64_t reinvite_retry_at;
 	bool upd_a;
 	bool upd_b;
 	struct mbuf *desc;
@@ -1570,6 +1573,143 @@ int test_sipsess(void)
 
 	sipsess_close_all(test.sock);
 	test.sock = mem_deref(test.sock);
+
+	sip_close(test.sip, false);
+	test.sip = mem_deref(test.sip);
+
+	return err;
+}
+
+
+static void stop_after_retry(void *arg)
+{
+	(void)arg;
+	stop_test();
+}
+
+
+static bool reinvite_retry_handler(const struct sip_msg *msg, void *arg)
+{
+	struct test *test = arg;
+	int err;
+
+	/* In-dialog INVITEs only; the initial INVITE has no To tag */
+	if (pl_strcmp(&msg->met, "INVITE") || !pl_isset(&msg->to.tag))
+		return false;
+
+	if (++test->reinvite_cnt > 1) {
+		test->reinvite_retry_at = tmr_jiffies();
+		/* Let "b" answer this one, then end the test */
+		tmr_start(&test->ans_tmr, 200, stop_after_retry, test);
+		return false;
+	}
+
+	/* FreeSWITCH's answer to a re-INVITE while our INVITE is un-ACKed:
+	 * delta-seconds followed by a comment (RFC 3261 section 20.33) */
+	test->reinvite_refused_at = tmr_jiffies();
+	err = sip_replyf(test->sip, msg, 500, "Overlapping Requests",
+			 "Retry-After: 1 (Overlapping Requests)\r\n"
+			 "Content-Length: 0\r\n\r\n");
+	if (err)
+		abort_test(test, err);
+
+	return true;
+}
+
+
+int test_sipsess_reinvite_retry_after(void)
+{
+	struct test test;
+	struct sa laddr;
+	struct sip_lsnr *lsnr = NULL;
+	char to_uri[256];
+	int err;
+	uint16_t port;
+	char *callid;
+
+	memset(&test, 0, sizeof(test));
+
+	test.rel100_a = REL100_ENABLED;
+	test.rel100_b = REL100_ENABLED;
+	test.conn_action = CONN_ANSWER;
+
+	err = sip_alloc(&test.sip, NULL, 32, 32, 32,
+			"retest", exit_handler, NULL);
+	TEST_ERR(err);
+
+	(void)sa_set_str(&laddr, "127.0.0.1", 0);
+	err = sip_transp_add(test.sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+
+	err = sip_transp_laddr(test.sip, &laddr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+
+	port = sa_port(&laddr);
+
+	err = sip_listen(&lsnr, test.sip, true, reinvite_retry_handler,
+			 &test);
+	TEST_ERR(err);
+
+	err = sipsess_listen(&test.sock, test.sip, 32, conn_handler, &test);
+	TEST_ERR(err);
+
+	err = str_x64dup(&callid, rand_u64());
+	TEST_ERR(err);
+
+	/* Connect to "b" */
+	(void)re_snprintf(to_uri, sizeof(to_uri), "sip:b@127.0.0.1:%u", port);
+	err = sipsess_connect(&test.a, test.sock, to_uri, NULL,
+			      "sip:a@127.0.0.1", "a", NULL, 0,
+			      "application/sdp", NULL, NULL, false,
+			      callid, desc_handler_a,
+			      offer_handler_a, answer_handler_a, NULL,
+			      estab_handler_a, NULL, NULL,
+			      close_handler, &test, NULL);
+	mem_deref(callid);
+	TEST_ERR(err);
+
+	err = re_main_timeout(200);
+	TEST_ERR(err);
+
+	if (test.err) {
+		err = test.err;
+		goto out;
+	}
+
+	ASSERT_TRUE(test.estab_a);
+	ASSERT_TRUE(test.estab_b);
+
+	/* The first re-INVITE is refused with a one second Retry-After that
+	 * carries a comment; the retry must wait that second, not retry at
+	 * once because the comment made the value unparseable. */
+	test.sdp_state = INITIAL;
+	test.offer_action = OFFER_ANSW;
+	err = make_sdp(&test.desc, sdp_a);
+	TEST_ERR(err);
+	err = sipsess_modify(test.a, test.desc);
+	test.desc = mem_deref(test.desc);
+	TEST_ERR(err);
+
+	err = re_main_timeout(3000);
+	TEST_ERR(err);
+
+	if (test.err) {
+		err = test.err;
+		goto out;
+	}
+
+	ASSERT_EQ(2, test.reinvite_cnt);
+	ASSERT_TRUE(test.reinvite_retry_at - test.reinvite_refused_at >= 900);
+	ASSERT_TRUE(test.sdp_state == ANSWER_RECEIVED);
+
+ out:
+	tmr_cancel(&test.ans_tmr);
+	test.a = mem_deref(test.a);
+	test.b = mem_deref(test.b);
+
+	sipsess_close_all(test.sock);
+	test.sock = mem_deref(test.sock);
+	mem_deref(lsnr);
 
 	sip_close(test.sip, false);
 	test.sip = mem_deref(test.sip);
