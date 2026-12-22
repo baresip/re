@@ -32,11 +32,13 @@ struct aubuf {
 	size_t pkt_sz;          /**< Packet size                             */
 	size_t wr_sz;           /**< Written size                            */
 	bool started;
+	bool trim;
 	uint64_t ts;
 
 	struct {
 		size_t or;
 		size_t ur;
+		size_t trim;
 	} stats;
 
 	bool live;               /**< Live stream switch                     */
@@ -149,6 +151,7 @@ int aubuf_alloc(struct aubuf **abp, size_t min_sz, size_t max_sz)
 	ab->max_sz  = max_sz;
 	ab->fill_sz = min_sz;
 	ab->live    = true;
+	ab->trim    = true;
 
  out:
 	if (err)
@@ -179,7 +182,9 @@ void aubuf_set_id(struct aubuf *ab, struct pl *id)
 
 /**
  * Sets the live stream flag on/off. If activated the audio buffer drops old
- * frames on first read to keep the latency under `min_sz` bytes on startup.
+ * frames on the first read that is not filling, and on the first such read
+ * after a flush (aubuf_resize() flushes), keeping at least `min_sz` bytes
+ * and one read.
  * Default: `live` is true.
  *
  * @param ab   Audio buffer
@@ -190,7 +195,10 @@ void aubuf_set_live(struct aubuf *ab, bool live)
 	if (!ab)
 		return;
 
+	mtx_lock(ab->lock);
 	ab->live = live;
+	ab->trim = live && (ab->trim || !ab->started);
+	mtx_unlock(ab->lock);
 }
 
 
@@ -340,6 +348,8 @@ int aubuf_write_auframe(struct aubuf *ab, const struct auframe *af)
 void aubuf_read_auframe(struct aubuf *ab, struct auframe *af)
 {
 	size_t sz;
+	size_t keep;
+	size_t cur;
 	bool filling;
 	bool drop;
 
@@ -353,33 +363,38 @@ void aubuf_read_auframe(struct aubuf *ab, struct auframe *af)
 	RE_TRACE_ID_INSTANT_I("aubuf", "cur_sz_ms",
 			      auframe_bytes_to_ms(af, ab->cur_sz), ab->id);
 
-	if (ab->fill_sz || ab->cur_sz < sz) {
-		if (!ab->fill_sz) {
-			++ab->stats.ur;
-			RE_TRACE_ID_INSTANT("aubuf", "underrun", ab->id);
-		}
-
-		filling = ab->fill_sz > 0;
+	filling = ab->fill_sz > 0;
+	if (filling || ab->cur_sz < sz) {
 		memset(af->sampv, 0, sz);
 		if (filling) {
 			RE_TRACE_ID_INSTANT("aubuf", "filling", ab->id);
 			goto out;
 		}
-		else
-			ab->fill_sz = ab->wish_sz;
+
+		++ab->stats.ur;
+		RE_TRACE_ID_INSTANT("aubuf", "underrun", ab->id);
+		ab->fill_sz = ab->wish_sz;
 	}
 
-	/* on first read drop old frames */
-	drop = ab->live && !ab->started && ab->wish_sz;
-	while (drop && ab->cur_sz > ab->wish_sz) {
+	drop = ab->trim && ab->wish_sz;
+	keep = max(ab->wish_sz, sz);
+	cur  = ab->cur_sz;
+	while (drop) {
 		struct frame *f = list_ledata(ab->afl.head);
-		if (f) {
-			ab->cur_sz -= mbuf_get_left(f->mb);
-			mem_pool_release(ab->pool, f->e);
-		}
+		if (!f || ab->cur_sz - mbuf_get_left(f->mb) < keep)
+			break;
+
+		ab->cur_sz -= mbuf_get_left(f->mb);
+		mem_pool_release(ab->pool, f->e);
+	}
+
+	if (ab->cur_sz < cur) {
+		++ab->stats.trim;
+		RE_TRACE_ID_INSTANT("aubuf", "trim", ab->id);
 	}
 
 	ab->started = true;
+	ab->trim = false;
 	read_auframe(ab, af);
 
  out:
@@ -455,6 +470,7 @@ void aubuf_flush(struct aubuf *ab)
 	list_clear(&ab->afl);
 	mem_pool_flush(ab->pool);
 	ab->fill_sz = ab->wish_sz;
+	ab->trim    = ab->live;
 	ab->cur_sz  = 0;
 	ab->wr_sz   = 0;
 	ab->ts      = 0;
@@ -481,8 +497,8 @@ int aubuf_debug(struct re_printf *pf, const struct aubuf *ab)
 	mtx_lock(ab->lock);
 	err  = re_hprintf(pf, "wish_sz=%zu cur_sz=%zu fill_sz=%zu",
 			 ab->wish_sz, ab->cur_sz, ab->fill_sz);
-	err |= re_hprintf(pf, " [overrun=%zu underrun=%zu]",
-			  ab->stats.or, ab->stats.ur);
+	err |= re_hprintf(pf, " [overrun=%zu underrun=%zu trim=%zu]",
+			  ab->stats.or, ab->stats.ur, ab->stats.trim);
 
 	mtx_unlock(ab->lock);
 
