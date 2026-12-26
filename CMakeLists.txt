@@ -628,9 +628,11 @@ set_target_properties(re-objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_compile_definitions(re-objs PRIVATE ${RE_DEFINITIONS})
 
-target_include_directories(re-objs PRIVATE include)
-target_include_directories(re-objs PRIVATE
-  ${OPENSSL_INCLUDE_DIR} ${ZLIB_INCLUDE_DIRS})
+target_include_directories(re-objs PRIVATE include ${ZLIB_INCLUDE_DIRS})
+
+if(USE_OPENSSL)
+  target_link_libraries(re-objs PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 
 ##############################################################################
