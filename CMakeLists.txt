@@ -642,6 +642,7 @@ if(LIBRE_BUILD_SHARED)
   list(APPEND RE_INSTALL_TARGETS re-shared)
   add_library(re-shared SHARED $<TARGET_OBJECTS:re-objs>)
   target_link_libraries(re-shared PRIVATE ${RE_LIBS})
+  target_link_libraries(re-shared INTERFACE ${C11_THREADS_LIBRARY})
   set_target_properties(re-shared PROPERTIES VERSION
     ${PROJECT_SOVERSION}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH})
   set_target_properties(re-shared PROPERTIES SOVERSION ${PROJECT_SOVERSION})
@@ -673,6 +674,14 @@ if(LIBRE_BUILD_STATIC)
 endif()
 
 
+# Consumers of re_thread.h need the same types and constants as libre.
+if(HAVE_THREADS)
+  foreach(target IN LISTS RE_INSTALL_TARGETS)
+    target_compile_definitions(${target} INTERFACE HAVE_THREADS)
+  endforeach()
+  set(PC_THREADS_CFLAGS " -DHAVE_THREADS")
+endif()
+
 ##############################################################################
 #
 # PKGCONF section
@@ -685,7 +694,9 @@ set(PC_REQUIRES "")
 set(PC_LINKLIBS "")
 foreach(item IN LISTS RE_LIBS)
   if(item STREQUAL "Threads::Threads")
-    list(APPEND PC_LINKLIBS ${CMAKE_THREADS_LIBS_INIT})
+    list(APPEND PC_LINKLIBS ${CMAKE_THREAD_LIBS_INIT})
+  elseif(item STREQUAL "${C11_THREADS_LIBRARY}")
+    set(PC_THREADS_LIBS " -l${item}")
   elseif(item STREQUAL "OpenSSL::Crypto")
     list(APPEND PC_REQUIRES "libcrypto")
   elseif(item STREQUAL "OpenSSL::SSL")
