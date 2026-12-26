@@ -179,9 +179,8 @@ int libre_init(void)
  */
 void libre_close(void)
 {
-	(void)fd_setsize(0);
-	net_sock_close();
 	re_thread_close();
+	net_sock_close();
 }
 
 

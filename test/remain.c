@@ -78,13 +78,16 @@ static int thread_handler(void *arg)
 	err = re_main(NULL);
 
 out:
-	if (err)
-		data->err = err;
 	tmr_cancel(&tmr);
 
 	tmr_debug();
 
-	/* Remove the worker thread for this thread */
+	/* Leave the queue open so re_thread_close() must unregister its fd. */
+	if (!err)
+		err = re_thread_async_init(1);
+	if (err)
+		data->err = err;
+
 	re_thread_close();
 
 	data->thread_exited = true;

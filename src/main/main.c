@@ -127,10 +127,11 @@ static void re_destructor(void *arg)
 {
 	struct re *re = arg;
 
+	/* The async queue calls fd_close(), which defers freeing its handler. */
+	mem_deref(re->async);
 	poll_close(re);
 	fhsld_flush(re);
 	mem_deref(re->mutex);
-	mem_deref(re->async);
 	mem_deref(re->tmrl);
 }
 
@@ -143,7 +144,11 @@ static void thread_destructor(void *arg)
 	if (!re)
 		return;
 
-	mem_deref(re);
+	/* TSS is cleared before this callback. Restore it for fd_close(). */
+	if (tss_set(key, re) == thrd_success)
+		re_thread_close();
+	else
+		mem_deref(re);
 }
 
 
