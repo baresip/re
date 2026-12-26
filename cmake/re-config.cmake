@@ -167,9 +167,17 @@ if(UNIX)
     HAVE_SIGNAL
     HAVE_FORK
     )
-  if(NOT IOS)
-    list(APPEND RE_DEFINITIONS HAVE_ROUTE_LIST)
-  endif()
+endif()
+
+# Without a route backend, src/net/rt.c supplies the ENOSYS stub.
+set(RE_ROUTE_SOURCE "")
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|FreeBSD|NetBSD|OpenBSD)$")
+  set(RE_ROUTE_SOURCE src/net/bsd/brt.c)
+elseif(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$")
+  set(RE_ROUTE_SOURCE src/net/linux/rt.c)
+endif()
+if(RE_ROUTE_SOURCE)
+  list(APPEND RE_DEFINITIONS HAVE_ROUTE_LIST)
 endif()
 
 
