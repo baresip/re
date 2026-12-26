@@ -3,6 +3,7 @@
 #
 include(CheckIncludeFile)
 include(CheckFunctionExists)
+include(CheckLibraryExists)
 include(CheckSymbolExists)
 include(CheckTypeSize)
 include(CheckCXXSourceCompiles)
@@ -100,11 +101,18 @@ endif()
 
 check_function_exists(thrd_create HAVE_THREADS_FUN)
 check_include_file(threads.h HAVE_THREADS_H)
-if(HAVE_THREADS_FUN AND HAVE_THREADS_H)
+if(HAVE_THREADS_H AND NOT HAVE_THREADS_FUN)
+  check_library_exists(stdthreads thrd_create "" HAVE_LIBSTDTHREADS)
+endif()
+if(HAVE_THREADS_H AND (HAVE_THREADS_FUN OR HAVE_LIBSTDTHREADS))
   set(HAVE_THREADS ON CACHE BOOL "HAVE C11 Threads")
 endif()
+set(C11_THREADS_LIBRARY "")
 if(HAVE_THREADS)
   list(APPEND RE_DEFINITIONS HAVE_THREADS)
+  if(NOT HAVE_THREADS_FUN AND HAVE_LIBSTDTHREADS)
+    set(C11_THREADS_LIBRARY stdthreads)
+  endif()
 endif()
 
 if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
@@ -253,7 +261,7 @@ endif()
 # Linking LIBS
 #
 
-set(RE_LIBS Threads::Threads ${RESOLV_LIBRARY})
+set(RE_LIBS ${C11_THREADS_LIBRARY} Threads::Threads ${RESOLV_LIBRARY})
 
 if(BACKTRACE_FOUND)
   list(APPEND RE_LIBS ${Backtrace_LIBRARIES})
