@@ -688,6 +688,19 @@ int test_fmt_print(void)
 		goto out;
 	}
 
+	mbuf_reset(&mb);
+	err = mbuf_printf(&mb, "%x %x %X %016llx", 0, 0xdeadbeef, 0xdeadbeef,
+			  0x123456789abcdefULL);
+	if (err)
+		goto out;
+	pl.p = (char *)mb.buf;
+	pl.l = mb.end;
+	err = pl_strcmp(&pl, "0 deadbeef DEADBEEF 0123456789abcdef");
+	if (err) {
+		DEBUG_WARNING("print 6: buf: %r\n", &pl);
+		goto out;
+	}
+
 	/* dynamic print */
 	err = re_sdprintf(&s, "okaspdokaspodkjalsj%fkmzl12kpdokasdlkj", 3.14);
 	if (err)
