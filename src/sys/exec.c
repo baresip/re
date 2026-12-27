@@ -205,7 +205,7 @@ int sys_vexec(struct mbuf *mb_out, struct mbuf *mb_err, uint64_t timeout_ms,
 	      const char *path, va_list ap)
 {
 #ifndef WIN32
-	char *argv[32];
+	char *argv[128];
 	size_t n = 0;
 	struct exec_pipe pout, perr;
 	int err;

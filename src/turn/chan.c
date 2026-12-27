@@ -272,6 +272,23 @@ struct chan *turnc_chan_find_peer(const struct turnc *turnc,
 }
 
 
+/**
+ * Check if a channel to a peer has been added
+ *
+ * @param turnc TURN Client
+ * @param peer  Peer address
+ *
+ * @return true if the TURN client has a channel to the peer, otherwise false
+ */
+bool turnc_chan_exists(const struct turnc *turnc, const struct sa *peer)
+{
+	if (!peer)
+		return false;
+
+	return turnc_chan_find_peer(turnc, peer) != NULL;
+}
+
+
 uint16_t turnc_chan_numb(const struct chan *chan)
 {
 	return chan ? chan->nr : 0;

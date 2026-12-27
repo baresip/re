@@ -170,7 +170,7 @@ int sipsess_prack(struct sipsess *sess, uint32_t cseq, uint32_t rseq,
 	struct sipsess_prack *prack;
 	int err;
 
-	if (!sess || sess->terminated)
+	if (!sess)
 		return EINVAL;
 
 	prack = mem_zalloc(sizeof(*prack), destructor);

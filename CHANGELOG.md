@@ -5,6 +5,65 @@ All notable changes to libre will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v4.14.0 - 2026-12-09
+
+## What's Changed
+* main,httpauth: cast atomic values in printf arguments by @oldwired in https://github.com/baresip/re/pull/1639
+* sipsess: pass BYE request to close handler by @vlaushkin in https://github.com/baresip/re/pull/1641
+* sip: do not send a request canceled during DNS resolution by @vlaushkin in https://github.com/baresip/re/pull/1642
+* sip: fail a request when its TCP connection closes by @vlaushkin in https://github.com/baresip/re/pull/1643
+* sip/transp: fix use-after-free in connection queue loops by @sreimers in https://github.com/baresip/re/pull/1653
+* sip/dialog: refactor route offset handling by @sreimers in https://github.com/baresip/re/pull/1652
+* test: sipauth - pass buffer size to mbuf_read_str by @cspiel1 in https://github.com/baresip/re/pull/1656
+* ice: send a connectivity check every Ta by @Yves-Be in https://github.com/baresip/re/pull/1636
+* sipreg: add Contact rewrite from Via received/rport by @qfiber in https://github.com/baresip/re/pull/1628
+* sip: bound SIP start-line parsing to avoid quadratic CPU cost by @sreimers in https://github.com/baresip/re/pull/1657
+* fmt/regex: add start and end match anchor expression by @sreimers in https://github.com/baresip/re/pull/1658
+* sip: free a request released before any response by @vlaushkin in https://github.com/baresip/re/pull/1660
+* sip/transp: set optional origin header for ws/wss connections by @sreimers in https://github.com/baresip/re/pull/1666
+* test: handle ESKIPPED avoids retest to fail by @cspiel1 in https://github.com/baresip/re/pull/1671
+* sip/auth: fix broken stale nonce servers by @sreimers in https://github.com/baresip/re/pull/1663
+* tmr/tmr_jiffies_usec: fix overflow on Windows by @qfiber in https://github.com/baresip/re/pull/1670
+* srtp: harden receive path against forged and replayed packets by @sreimers in https://github.com/baresip/re/pull/1674
+* async: clear the work arg before calling the callback by @vlaushkin in https://github.com/baresip/re/pull/1676
+* sip: clean up websock logging by @alfredh in https://github.com/baresip/re/pull/1677
+* tls/openssl/sni: fix x509_match_alt_name octet double free and ASN1 leak by @sreimers in https://github.com/baresip/re/pull/1678
+* bump version to 4.14.0 by @alfredh in https://github.com/baresip/re/pull/1680
+
+## New Contributors
+* @vlaushkin made their first contribution in https://github.com/baresip/re/pull/1641
+* @Yves-Be made their first contribution in https://github.com/baresip/re/pull/1636
+* @qfiber made their first contribution in https://github.com/baresip/re/pull/1628
+
+**Full Changelog**: https://github.com/baresip/re/compare/v4.13.0...v4.14.0
+
+
+## v4.13.0 - 2026-11-04
+
+### What's Changed
+* ci/win: use OpenSSL tools build (replaces unstable choco) by @sreimers in https://github.com/baresip/re/pull/1626
+* tcp: add tcp_conn_set_nodelay by @sreimers in https://github.com/baresip/re/pull/1627
+* sip: add sip_transp_udp_sock() by @a7asoft in https://github.com/baresip/re/pull/1624
+* mbuf/mbuf_read_str: optimize and fix null-terminated read by @sreimers in https://github.com/baresip/re/pull/1622
+* tmr,test: fix tmr_cancel and tmr_isrunning by @sreimers in https://github.com/baresip/re/pull/1629
+* tmr/tmr_timespec_get: fix tv_nsec max 999'999'999 by @sreimers in https://github.com/baresip/re/pull/1630
+* tmr: fix and optimize timer list destructing, fixes timer "running" by @sreimers in https://github.com/baresip/re/pull/1631
+* sipsess: properly CRLF terminate RAck header by @ExtremelyLazyCat in https://github.com/baresip/re/pull/1633
+* sys: add missing stdarg.h, fixes build on OpenBSD by @landryb in https://github.com/baresip/re/pull/1632
+* websock: close stale KEEPALIVE connections by @sreimers in https://github.com/baresip/re/pull/1634
+* btrace: fix mem_debug() deadlock and stale frames on Windows by @oldwired in https://github.com/baresip/re/pull/1637
+* sip: remove re_printf from transp/ws code by @alfredh in https://github.com/baresip/re/pull/1638
+* ci/valgrind: add openssl gcm suppression by @sreimers in https://github.com/baresip/re/pull/1640
+* tls/openssl: fix OpenSSL 4.1 deprecated warnings by @sreimers in https://github.com/baresip/re/pull/1646
+
+### New Contributors
+* @a7asoft made their first contribution in https://github.com/baresip/re/pull/1624
+* @ExtremelyLazyCat made their first contribution in https://github.com/baresip/re/pull/1633
+* @oldwired made their first contribution in https://github.com/baresip/re/pull/1637
+
+**Full Changelog**: https://github.com/baresip/re/compare/v4.12.0...v4.13.0
+
+
 ## v4.12.0 - 2026-09-30
 
 ### What's Changed

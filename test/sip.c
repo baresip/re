@@ -516,12 +516,23 @@ int test_sip_parse(void)
 		"Content-Type: application/sdp\r\n"
 		"Content-Length: 142\r\n"
 		"\r\n";
+	/* No Record-Route and broken Contact URI */
+	const char str_dlg[] =
+		"INVITE sip:bob@biloxi.com SIP/2.0\r\n"
+		"Via: SIP/2.0/UDP 127.0.0.1:1234;branch=z9hG4bK.1\r\n"
+		"To: <sip:bob@biloxi.com>\r\n"
+		"From: <sip:alice@atlanta.com>;tag=1\r\n"
+		"Call-ID: 1\r\n"
+		"CSeq: 1 INVITE\r\n"
+		"Contact: : sip:alice@pc33.atlanta.com\r\n"
+		"\r\n";
 	const char hdr_maxf[]   = "70";
 	const char hdr_from[]   = "sip:alice@atlanta.com";
 	const char hdr_to[]     = "sip:bob@biloxi.com";
 	const char hdr_callid[] = "a84b4c76e66710@pc33.atlanta.com";
 	struct mbuf *mb;
 	struct sip_msg *msg = NULL;
+	struct sip_dialog *dlg = NULL;
 	int err = EINVAL;
 
 	mb = mbuf_alloc(1024);
@@ -592,9 +603,22 @@ int test_sip_parse(void)
 		goto out;
 	}
 
-	err = 0;
+	/* Dialog update */
+	msg = mem_deref(msg);
+	mbuf_rewind(mb);
+	err = mbuf_write_str(mb, str_dlg);
+	TEST_ERR(err);
+	mbuf_set_pos(mb, 0);
+	err = sip_msg_decode(&msg, mb);
+	TEST_ERR(err);
+
+	err = sip_dialog_accept(&dlg, msg);
+	TEST_ERR(err);
+	err = sip_dialog_update(dlg, msg);
+	TEST_ERR(err);
 
  out:
+	mem_deref(dlg);
 	mem_deref(mb);
 	mem_deref(msg);
 	return err;
@@ -770,6 +794,80 @@ out:
 }
 
 
+/* A request released before any response is freed at once */
+int test_sip_request_release(void)
+{
+	struct sip *sip = NULL;
+	struct sip_request *req = NULL;
+	struct mbuf *mb = NULL;
+	struct sa laddr;
+	struct uri route;
+	struct pl pl;
+	char uri[64];
+	int err;
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+	err = sip_transp_laddr(sip, &laddr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "sip:test@%J", &laddr);
+	pl_set_str(&pl, uri);
+	err = uri_decode(&route, &pl);
+	TEST_ERR(err);
+
+	mb = mbuf_alloc(32);
+	if (!mb) {
+		err = ENOMEM;
+		goto out;
+	}
+	err = mbuf_write_str(mb, "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+	mb->pos = 0;
+
+	err = sip_request(&req, sip, true, "OPTIONS", -1, uri, -1, &route, mb,
+			  0, NULL, NULL, NULL);
+	TEST_ERR(err);
+
+	/* the destructor clears the owner's pointer */
+	mem_deref(req);
+	ASSERT_TRUE(req == NULL);
+	ASSERT_EQ(1, mem_nrefs(mb));
+
+	/* Repeated cancellation must be safe before release. */
+	err = sip_request(&req, sip, true, "OPTIONS", -1, uri, -1, &route, mb,
+			  0, NULL, NULL, NULL);
+	TEST_ERR(err);
+	sip_request_cancel(req);
+	sip_request_cancel(req);
+	mem_deref(req);
+	ASSERT_TRUE(req == NULL);
+	ASSERT_EQ(1, mem_nrefs(mb));
+
+	/* Releasing an INVITE before a response must free it too. */
+	err = sip_request(&req, sip, true, "INVITE", -1, uri, -1, &route, mb,
+			  0, NULL, NULL, NULL);
+	TEST_ERR(err);
+	mem_deref(req);
+	ASSERT_TRUE(req == NULL);
+	ASSERT_EQ(1, mem_nrefs(mb));
+
+out:
+	mem_deref(req);
+	mem_deref(mb);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+
+	return err;
+}
+
+
 int test_sip_transp_udp_sock(void)
 {
 	struct sip *sip = NULL;
@@ -806,6 +904,275 @@ int test_sip_transp_udp_sock(void)
 	ASSERT_TRUE(sa_cmp(&local, &laddr, SA_ALL));
 
 out:
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+
+	return err;
+}
+
+
+struct tcp_close {
+	struct tcp_sock *ts;
+	struct tcp_conn *tc;
+	int err;
+};
+
+
+static void tcp_close_recv_handler(struct mbuf *mb, void *arg)
+{
+	(void)mb;
+	(void)arg;
+
+	re_cancel();
+}
+
+
+static void tcp_close_conn_handler(const struct sa *peer, void *arg)
+{
+	struct tcp_close *tcl = arg;
+	(void)peer;
+
+	(void)tcp_accept(&tcl->tc, tcl->ts, NULL, tcp_close_recv_handler,
+			 NULL, tcl);
+}
+
+
+static void tcp_close_resp_handler(int err, const struct sip_msg *msg,
+				   void *arg)
+{
+	struct tcp_close *tcl = arg;
+	(void)msg;
+
+	tcl->err = err;
+	re_cancel();
+}
+
+
+/* A request sent on an established TCP connection fails when the
+ * connection is closed. */
+int test_sip_transp_tcp_close(void)
+{
+	struct tcp_close tcl = {0};
+	struct sip *sip = NULL;
+	struct sip_dialog *dlg = NULL;
+	struct sip_request *req1 = NULL;
+	struct sip_request *req2 = NULL;
+	struct sa laddr, srv;
+	char uri[64];
+	int err;
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = tcp_listen(&tcl.ts, &laddr, tcp_close_conn_handler, &tcl);
+	TEST_ERR(err);
+	err = tcp_local_get(tcl.ts, &srv);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "sip:test@%J;transport=tcp", &srv);
+	err = sip_dialog_alloc(&dlg, uri, uri, NULL, uri, NULL, 0);
+	TEST_ERR(err);
+
+	/* sets up the connection */
+	err = sip_drequestf(&req1, sip, true, "OPTIONS", dlg, 0, NULL, NULL,
+			    NULL, NULL, "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+
+	/* sent at once on the established connection */
+	err = sip_drequestf(&req2, sip, true, "OPTIONS", dlg, 0, NULL, NULL,
+			    tcp_close_resp_handler, &tcl,
+			    "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	tcl.tc = mem_deref(tcl.tc);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+
+#ifdef WIN32
+	ASSERT_EQ(WSAECONNRESET, tcl.err);
+#else
+	ASSERT_EQ(ECONNRESET, tcl.err);
+#endif
+
+out:
+	mem_deref(req2);
+	mem_deref(req1);
+	mem_deref(dlg);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	mem_deref(tcl.tc);
+	mem_deref(tcl.ts);
+
+	return err;
+}
+
+
+static void conn_close_resp_handler(int err, const struct sip_msg *msg,
+				    void *arg)
+{
+	struct sip_request **reqp = arg;
+	(void)err;
+	(void)msg;
+
+	*reqp = mem_deref(*reqp);
+	re_cancel();
+}
+
+
+/* A response handler may free other requests queued on the closing
+ * connection */
+int test_sip_transp_conn_close(void)
+{
+	struct tcp_sock *ts = NULL;
+	struct sip *sip = NULL;
+	struct sip_request *req1 = NULL, *req2 = NULL;
+	struct sa laddr, srv;
+	char uri[64];
+	int err;
+
+	/* a closed port, so the connection is refused */
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = tcp_listen(&ts, &laddr, NULL, NULL);
+	TEST_ERR(err);
+	err = tcp_local_get(ts, &srv);
+	TEST_ERR(err);
+	ts = mem_deref(ts);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "sip:test@%J;transport=tcp", &srv);
+
+	err = sip_requestf(&req1, sip, true, "OPTIONS", uri, NULL, NULL,
+			   NULL, conn_close_resp_handler, &req2,
+			   "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+	err = sip_requestf(&req2, sip, true, "OPTIONS", uri, NULL, NULL,
+			   NULL, NULL, NULL, "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+
+out:
+	mem_deref(req2);
+	mem_deref(req1);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	mem_deref(ts);
+
+	return err;
+}
+
+
+struct flush_held {
+	const struct sip_msg *msg;
+	bool failed;
+};
+
+
+static bool flush_held_req_handler(const struct sip_msg *msg, void *arg)
+{
+	struct flush_held *fh = arg;
+
+	fh->msg = mem_ref((void *)msg);
+	re_cancel();
+
+	return true;
+}
+
+
+static void flush_held_resp_handler(int err, const struct sip_msg *msg,
+				    void *arg)
+{
+	struct flush_held *fh = arg;
+	(void)err;
+	(void)msg;
+
+	fh->msg = mem_deref((void *)fh->msg);
+	fh->failed = true;
+	re_cancel();
+}
+
+
+/* A connection held by a received request outlives sip_transp_flush(),
+ * and a request sent on it fails when it closes */
+int test_sip_transp_flush_held(void)
+{
+	struct flush_held fh = {0};
+	struct sip *sip = NULL;
+	struct sip_lsnr *lsnr = NULL;
+	struct sip_request *req1 = NULL, *req2 = NULL;
+	struct sa laddr, srv;
+	char uri[64];
+	int err;
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+	err = sip_listen(&lsnr, sip, true, flush_held_req_handler, &fh);
+	TEST_ERR(err);
+
+	err = sip_transp_laddr(sip, &srv, SIP_TRANSP_TCP, NULL);
+	TEST_ERR(err);
+	re_snprintf(uri, sizeof(uri), "sip:test@%J;transport=tcp", &srv);
+
+	err = sip_requestf(&req1, sip, true, "OPTIONS", uri, NULL, NULL,
+			   NULL, NULL, NULL,
+			   "From: <sip:test@127.0.0.1>;tag=a\r\n"
+			   "To: <%s>\r\n"
+			   "Call-ID: flushheld\r\n"
+			   "CSeq: 1 OPTIONS\r\n"
+			   "Content-Length: 0\r\n\r\n", uri);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	ASSERT_TRUE(fh.msg != NULL);
+
+	/* back to the client, on the connection the request came on */
+	re_snprintf(uri, sizeof(uri), "sip:test@%J;transport=tcp",
+		    &fh.msg->src);
+
+	err = sip_requestf(&req2, sip, true, "OPTIONS", uri, NULL, NULL,
+			   NULL, flush_held_resp_handler, &fh,
+			   "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	/* the client side closes, and the server side gets the close */
+	sip_transp_flush(sip);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	ASSERT_TRUE(fh.failed);
+
+out:
+	mem_deref((void *)fh.msg);
+	mem_deref(req2);
+	mem_deref(req1);
+	mem_deref(lsnr);
 	if (sip) {
 		sip_close(sip, false);
 		mem_deref(sip);
@@ -1082,6 +1449,84 @@ out:
 }
 
 
+/* A request canceled while its target is being resolved is not sent. */
+int test_sip_dns_cancel(void)
+{
+	char uri[256];
+	struct sip_server *sipsrv = NULL;
+	struct dns_server *dnssrv = NULL;
+	struct dnsc *dnsc = NULL;
+	struct sip *sip = NULL;
+	struct sip_dialog *dlg = NULL;
+	struct sip_request *req = NULL;
+	struct sa laddr, sipsrv_addr;
+	struct sip_dns sipdns;
+	int err;
+
+	memset(&sipdns, 0, sizeof(sipdns));
+
+	err = sip_server_alloc(&sipsrv);
+	TEST_ERR(err);
+
+	err = sip_transp_laddr(sipsrv->sip, &sipsrv_addr, SIP_TRANSP_UDP,
+			       NULL);
+	TEST_ERR(err);
+
+	err = dns_server_alloc(&dnssrv, "127.0.0.1");
+	TEST_ERR(err);
+
+	err = dns_server_add_a(dnssrv, "example.com",
+			       sa_in(&sipsrv_addr), 1);
+	TEST_ERR(err);
+
+	err = dnsc_alloc(&dnsc, NULL, &dnssrv->addr, 1);
+	TEST_ERR(err);
+
+	err = sip_alloc(&sip, dnsc, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+	err = sip_transp_add(sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+
+	re_snprintf(uri, sizeof(uri), "sip:user@example.com:%u",
+		    sa_port(&sipsrv_addr));
+
+	err = sip_dialog_alloc(&dlg, uri, uri, NULL, "sip:test@127.0.0.1",
+			       NULL, 0);
+	TEST_ERR(err);
+
+	err = sip_drequestf(&req, sip, true, "OPTIONS", dlg, 0, NULL, NULL,
+			    req1_handler, &sipdns,
+			    "Content-Length: 0\r\n\r\n");
+	TEST_ERR(err);
+
+	sip_request_cancel(req);
+	sip_request_cancel(req);
+
+	err = re_main_timeout(500);
+	TEST_ERR(err);
+
+	ASSERT_TRUE(sipdns.req1_done);
+	ASSERT_EQ(ECANCELED, sipdns.req1_err);
+	ASSERT_EQ(0, sipsrv->n_options_req);
+
+out:
+	mem_deref(req);
+	mem_deref(dlg);
+	if (sip) {
+		sip_close(sip, false);
+		mem_deref(sip);
+	}
+	mem_deref(dnsc);
+	mem_deref(dnssrv);
+	mem_deref(sipsrv);
+
+	return err;
+}
+
+
 #ifdef USE_TLS
 struct wss_test {
 	struct sip *cli;
@@ -1277,3 +1722,60 @@ int test_sip_transp_wss_verify_host(void)
 	return err;
 }
 #endif
+
+
+/*
+ * Start-line bounds in sip_msg_decode(). A start line with no LF within
+ * STARTLINE_MAX must be rejected before it is matched, and a short start
+ * line without LF must be reported as incomplete. The worst-case input for
+ * the old unanchored match is "A...A B...B\r" at TCP_BUFSIZE_MAX (64 KiB).
+ */
+int test_sip_startline_dos(void)
+{
+	static const char req[] =
+		"OPTIONS sip:alice@example.com SIP/2.0\r\n"
+		"Content-Length: 0\r\n"
+		"\r\n";
+	const size_t len = 65536;
+	struct mbuf *mb = NULL;
+	struct sip_msg *msg = NULL;
+	int derr;
+	int err = 0;
+
+	mb = mbuf_alloc(len);
+	if (!mb)
+		return ENOMEM;
+
+	/* "A...A B...B\r": two greedy tokens, a space, a bare CR, no LF */
+	memset(mb->buf, 'A', len);
+	mb->buf[len / 2] = ' ';
+	mb->buf[len - 1] = '\r';
+	mb->pos = 0;
+	mb->end = len;
+
+	/* no line end within STARTLINE_MAX: rejected, no partial message */
+	derr = sip_msg_decode(&msg, mb);
+	TEST_EQUALS(EBADMSG, derr);
+	TEST_ASSERT(msg == NULL);
+
+	/* a short start line without LF is incomplete, not malformed */
+	mb->end = 64;
+	derr = sip_msg_decode(&msg, mb);
+	TEST_EQUALS(ENODATA, derr);
+	TEST_ASSERT(msg == NULL);
+
+	/* a valid start line still decodes */
+	mbuf_rewind(mb);
+	err = mbuf_write_str(mb, req);
+	TEST_ERR(err);
+	mb->pos = 0;
+
+	err = sip_msg_decode(&msg, mb);
+	TEST_ERR(err);
+	TEST_STRCMP("OPTIONS", 7, msg->met.p, msg->met.l);
+
+ out:
+	mem_deref(msg);
+	mem_deref(mb);
+	return err;
+}

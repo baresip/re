@@ -50,13 +50,16 @@ int sipsess_request_alloc(struct sipsess_request **reqp, struct sipsess *sess,
 	struct sipsess_request *req;
 	int err = 0;
 
-	if (!reqp || !sess || sess->terminated)
+	if (!reqp || !sess)
 		return EINVAL;
 
 	req = mem_zalloc(sizeof(*req), destructor);
 	if (!req)
 		return ENOMEM;
 
+	req->sess = sess;
+	if (sess->terminated && !sess->requestl.head)
+		mem_ref(sess);
 	list_append(&sess->requestl, &req->le, req);
 
 	if (ctype) {
@@ -65,7 +68,6 @@ int sipsess_request_alloc(struct sipsess_request **reqp, struct sipsess *sess,
 			goto out;
 	}
 
-	req->sess  = sess;
 	req->body  = mem_ref(body);
 	req->resph = resph ? resph : internal_resp_handler;
 	req->arg   = arg;

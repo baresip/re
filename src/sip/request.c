@@ -74,10 +74,13 @@ static void destructor(void *arg)
 		/* user does deref before request has completed */
 		*req->reqp = NULL;
 		req->reqp  = NULL;
-		req->sendh = NULL;
-		req->resph = NULL;
-		sip_request_cancel(mem_ref(req));
-		return;
+
+		if (req->provrecv) {
+			req->sendh = NULL;
+			req->resph = NULL;
+			sip_request_cancel(mem_ref(req));
+			return;
+		}
 	}
 
 	list_flush(&req->cachel);
@@ -257,6 +260,9 @@ static int request_next(struct sip_request *req)
 	struct dnsrr *rr;
 	struct sa dst;
 	int err;
+
+	if (req->canceled)
+		return ECANCELED;
 
  again:
 	rr = list_ledata(req->addrl.head);
@@ -967,7 +973,8 @@ void sip_request_cancel(struct sip_request *req)
 	req->canceled = true;
 
 	if (!req->provrecv) {
-		req->ct = mem_deref(req->ct);
+		if (str_cmp(req->met, "INVITE"))
+			req->ct = mem_deref(req->ct);
 		return;
 	}
 

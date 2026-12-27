@@ -49,27 +49,30 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 		if (sdp) {
 			if (sess->neg_state == SDP_NEG_LOCAL_OFFER) {
 				sess->neg_state = SDP_NEG_DONE;
-				err = sess->answerh(msg, sess->arg);
+				if (!sess->terminated)
+					err = sess->answerh(msg, sess->arg);
 			}
 			else if (sess->neg_state == SDP_NEG_DONE) {
 				sess->neg_state = SDP_NEG_REMOTE_OFFER;
-				err = sess->offerh(&desc, msg, sess->arg);
+				if (sess->terminated)
+					err = sipsess_reject_offer(&desc, msg);
+				else
+					err = sess->offerh(&desc, msg,
+							   sess->arg);
 			}
 
-			if (err)
+			if (err && !sess->terminated)
 				goto out;
 		}
 
-		err = sipsess_ack(sess->sock, sess->dlg, msg->cseq.num,
-				  sess->auth, sess->ctype, desc);
+		err |= sipsess_ack(sess->sock, sess->dlg, msg->cseq.num,
+				   sess->auth, sess->ctype, desc);
 		if (err)
 			goto out;
 
 		if (sess->neg_state == SDP_NEG_REMOTE_OFFER
 		    && mbuf_get_left(desc))
-		    	sess->neg_state = SDP_NEG_DONE;
-
-		mem_deref(desc);
+			sess->neg_state = SDP_NEG_DONE;
 	}
 	else {
 		sess->neg_state = SDP_NEG_DONE;
@@ -114,6 +117,8 @@ static void reinvite_resp_handler(int err, const struct sip_msg *msg,
 		}
 	}
  out:
+	mem_deref(desc);
+
 	if (sess->terminated)
 		mem_deref(sess);
 	else if (err == ETIMEDOUT)

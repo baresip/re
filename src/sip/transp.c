@@ -278,6 +278,9 @@ static void conn_close(struct sip_conn *conn, int err)
 {
 	struct le *le;
 
+	if (!conn->he.list)
+		mem_ref(conn);
+
 	conn->websock_conn = mem_deref(conn->websock_conn);
 
 	conn->sc = mem_deref(conn->sc);
@@ -286,23 +289,22 @@ static void conn_close(struct sip_conn *conn, int err)
 	tmr_cancel(&conn->tmr);
 	hash_unlink(&conn->he);
 
-	le = list_head(&conn->ql);
-
-	while (le) {
+	while ((le = list_head(&conn->ql))) {
 
 		struct sip_connqent *qent = le->data;
-		le = le->next;
-		bool qentp_set = qent->qentp ? true : false;
+		sip_transp_h *transph = qent->transph;
+		void *arg = qent->arg;
 
-		qent->transph(err, qent->arg);
-
-		if (!qentp_set) {
-			list_unlink(&qent->le);
+		list_unlink(&qent->le);
+		if (!qent->qentp)
 			mem_deref(qent);
-		}
+
+		transph(err, arg);
 	}
 
 	sip_keepalive_signal(&conn->kal, err);
+
+	mem_deref(conn);
 }
 
 
@@ -311,7 +313,6 @@ static void conn_tmr_handler(void *arg)
 	struct sip_conn *conn = arg;
 
 	conn_close(conn, ETIMEDOUT);
-	mem_deref(conn);
 }
 
 
@@ -329,7 +330,6 @@ static void conn_keepalive_handler(void *arg)
 	err = tcp_send(conn->tc, &mb);
 	if (err) {
 		conn_close(conn, err);
-		mem_deref(conn);
 		return;
 	}
 
@@ -586,10 +586,8 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 	}
 
  out:
-	if (err) {
+	if (err)
 		conn_close(conn, err);
-		mem_deref(conn);
-	}
 }
 
 
@@ -633,6 +631,7 @@ static void trace_send(struct sip *sip, enum sip_transp tp,
 static void tcp_estab_handler(void *arg)
 {
 	struct sip_conn *conn = arg;
+	struct list ql = LIST_INIT;
 	struct le *le;
 	int err;
 
@@ -642,13 +641,17 @@ static void tcp_estab_handler(void *arg)
 
 	conn->established = true;
 
-	le = list_head(&conn->ql);
+	/* a handler may free entries, so work on a private list */
+	while ((le = list_head(&conn->ql)))
+		list_move(le, &ql);
 
-	while (le) {
+	while ((le = list_head(&ql))) {
 
 		struct sip_connqent *qent = le->data;
-		bool qentp_set = qent->qentp ? true : false;
-		le = le->next;
+		sip_transp_h *transph = qent->transph;
+		void *targ = qent->arg;
+
+		list_unlink(&qent->le);
 
 		trace_send(conn->sip,
 			   conn->sc ? SIP_TRANSP_TLS : SIP_TRANSP_TCP,
@@ -656,13 +659,15 @@ static void tcp_estab_handler(void *arg)
 			   &conn->paddr, qent->mb);
 
 		err = tcp_send(conn->tc, qent->mb);
-		if (err)
-			qent->transph(err, qent->arg);
 
-		if (!qentp_set) {
-			list_unlink(&qent->le);
+		/* an entry owned by a transaction stays for conn_close() */
+		if (qent->qentp)
+			list_append(&conn->ql, &qent->le, qent);
+		else
 			mem_deref(qent);
-		}
+
+		if (err)
+			transph(err, targ);
 	}
 }
 
@@ -672,7 +677,6 @@ static void tcp_close_handler(int err, void *arg)
 	struct sip_conn *conn = arg;
 
 	conn_close(conn, err ? err : ECONNRESET);
-	mem_deref(conn);
 }
 
 
@@ -789,7 +793,13 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 			   conn,
 			   dst, mb);
 
-		return tcp_send(conn->tc, mb);
+		err = tcp_send(conn->tc, mb);
+		if (err || !qentp)
+			return err;
+
+		/* keep the transport handler for conn_close() */
+		mb = NULL;
+		goto enqueue;
 	}
 
 	new_conn = conn = mem_zalloc(sizeof(*conn), conn_destructor);
@@ -909,11 +919,9 @@ static int conn_send(struct sip_connqent **qentp, struct sip *sip, bool secure,
 static void websock_estab_handler(void *arg)
 {
 	struct sip_conn *conn = arg;
+	struct list ql = LIST_INIT;
 	struct le *le;
 	int err;
-
-	re_printf("<%p> %s websock established to %J\n",
-		  conn, sip_transp_name(conn->tp), &conn->paddr);
 
 	conn->established = true;
 
@@ -922,32 +930,36 @@ static void websock_estab_handler(void *arg)
 	if (err)
 		return;
 
-	le = list_head(&conn->ql);
+	/* a handler may free entries, so work on a private list */
+	while ((le = list_head(&conn->ql)))
+		list_move(le, &ql);
 
-	while (le) {
+	while ((le = list_head(&ql))) {
 
 		struct sip_connqent *qent = le->data;
-		bool qentp_set = qent->qentp ? true : false;
-		le = le->next;
+		sip_transp_h *transph = qent->transph;
+		void *targ = qent->arg;
+
+		list_unlink(&qent->le);
 
 		trace_send(conn->sip,
 			   conn->tp,
 			   conn,
 			   &conn->paddr, qent->mb);
 
-		re_printf("--> send\n");
-
 		err = websock_send(conn->websock_conn, WEBSOCK_BIN,
 				   "%b",
 				   mbuf_buf(qent->mb),
 				   mbuf_get_left(qent->mb));
-		if (err)
-			qent->transph(err, qent->arg);
 
-		if (!qentp_set) {
-			list_unlink(&qent->le);
+		/* an entry owned by a transaction stays for conn_close() */
+		if (qent->qentp)
+			list_append(&conn->ql, &qent->le, qent);
+		else
 			mem_deref(qent);
-		}
+
+		if (err)
+			transph(err, targ);
 	}
 }
 
@@ -1000,9 +1012,7 @@ static void websock_close_handler(int err, void *arg)
 {
 	struct sip_conn *conn = arg;
 
-	re_printf("sip: websock connection closed (%m)\n", err);
 	conn_close(conn, err ? err : ECONNRESET);
-	mem_deref(conn);
 }
 
 
@@ -1012,6 +1022,7 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
 			sip_transp_h *transph, void *arg)
 {
 	struct sip_conn *conn, *new_conn = NULL;
+	char *origin_hdr = NULL;
 	struct sip_connqent *qent;
 	struct sip_transport *transp;
 	enum sip_transp tp;
@@ -1096,20 +1107,24 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
 #endif
 	}
 
+	struct pl hostpl = PL_INIT;
+	struct sa tmpsa;
+
+	bool named = str_isset(host) && 0 != sa_set_str(&tmpsa, host, 0);
+	if (named) {
+		pl_set_str(&hostpl, host);
+		err = re_sdprintf(&origin_hdr, "Origin: %s://%r\r\n",
+			    secure ? "https" : "http", &hostpl);
+		if (err)
+			goto out;
+	}
+
 #ifdef USE_TLS
 	/* The websock URI is built from the resolved address, so the server
 	   identity must be verified against the hostname. The HTTP client is
 	   allocated once per transport and reused, hence the name is updated
 	   (or cleared) for every new connection. */
 	if (secure) {
-		struct pl hostpl;
-		struct sa tmpsa;
-		bool named;
-
-		named = str_isset(host) && 0 != sa_set_str(&tmpsa, host, 0);
-		if (named)
-			pl_set_str(&hostpl, host);
-
 		err = http_client_set_tls_hostname(transp->http_cli,
 						   named ? &hostpl : NULL);
 		if (err)
@@ -1117,12 +1132,13 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
 	}
 #endif
 
-	re_printf("websock: connecting to '%s'\n", ws_uri);
 	err = websock_connect(&conn->websock_conn, sip->websock,
 			      transp->http_cli, ws_uri, 15000,
 			      websock_estab_handler, websock_recv_handler,
 			      websock_close_handler, conn,
-			      "Sec-WebSocket-Protocol: sip\r\n");
+			      "Sec-WebSocket-Protocol: sip\r\n"
+			      "%s",
+			      origin_hdr);
 	if (err) {
 		re_printf("websock_connect: %m\n", err);
 		goto out;
@@ -1151,6 +1167,8 @@ static int ws_conn_send(struct sip_connqent **qentp, struct sip *sip,
  out:
 	if (err)
 		mem_deref(new_conn);
+
+	mem_deref(origin_hdr);
 
 	return err;
 }
@@ -1194,8 +1212,6 @@ static void http_req_handler(struct http_conn *hc, const struct http_msg *msg,
 
 	paddr = http_conn_peer(hc);
 
-	re_printf("http request from %J\n", paddr);
-
 	hdr = http_msg_hdr(msg, HTTP_HDR_SEC_WEBSOCKET_PROTOCOL);
 	if (!hdr) {
 		re_printf("sip: missing Sec-WebSocket-Protocol header\n");
@@ -1233,6 +1249,8 @@ static void http_req_handler(struct http_conn *hc, const struct http_msg *msg,
 				 &conn->laddr);
 	if (err)
 		goto out;
+
+	conn->established = true;
 
  out:
 	if (err) {

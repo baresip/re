@@ -250,6 +250,7 @@ int test_httpauth_digest_response(void);
 int test_httpauth_digest_verification(void);
 int test_ice_loop(void);
 int test_ice_cand(void);
+int test_ice_dead_pair(void);
 int test_json(void);
 int test_json_bad(void);
 int test_json_file(void);
@@ -316,8 +317,14 @@ int test_sip_hdr(void);
 int test_sip_msg(void);
 int test_sip_param(void);
 int test_sip_parse(void);
+int test_sip_request_release(void);
+int test_sip_startline_dos(void);
 int test_sip_via(void);
 int test_sip_dns(void);
+int test_sip_dns_cancel(void);
+int test_sip_transp_conn_close(void);
+int test_sip_transp_flush_held(void);
+int test_sip_transp_tcp_close(void);
 int test_sip_transp_udp_sock(void);
 #ifdef USE_TLS
 int test_sip_transp_add_client_cert(void);
@@ -325,11 +332,18 @@ int test_sip_transp_wss_verify_host(void);
 #endif
 int test_sipevent(void);
 int test_sipreg_udp(void);
+int test_sipreg_contact_rewrite(void);
+int test_sipreg_contact_rewrite_auth(void);
 int test_sipreg_tcp(void);
 #ifdef USE_TLS
 int test_sipreg_tls(void);
 #endif
 int test_sipsess(void);
+int test_sipsess_cancel_early(void);
+int test_sipsess_cancel_reliable(void);
+int test_sipsess_cancel_reject_answer(void);
+int test_sipsess_cancel_paths(void);
+int test_sipsess_cancel_dns(void);
 int test_sipsess_reject(void);
 int test_sipsess_blind_transfer(void);
 int test_sipsess_redirect(void);
@@ -400,6 +414,7 @@ int test_tls_cli_conn_change_cert(void);
 int test_tls_session_reuse_tls_v12(void);
 int test_tls_session_reuse(void);
 int test_tls_sni(void);
+int test_tls_sni_alt_name(void);
 int test_tls_verify_server_ip(void);
 #endif
 
@@ -444,6 +459,7 @@ int test_load_file(struct mbuf *mb, const char *filename);
 int test_write_file(struct mbuf *mb, const char *filename);
 void test_set_datapath(const char *path);
 const char *test_datapath(void);
+const char *test_datafile(char *path, size_t sz, const char *file);
 bool test_ipv6_supported(void);
 
 
@@ -537,6 +553,7 @@ struct sip_server {
 	struct sip *sip;
 	struct sip_lsnr *lsnr;
 	bool terminate;
+	bool auth;
 
 	unsigned n_register_req;
 	unsigned n_options_req;

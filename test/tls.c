@@ -652,6 +652,131 @@ int test_tls_sni(void)
 }
 
 
+static int sni_handshake(struct tls *srv_tls, struct tls *cli_tls,
+			 const char *sni, char *cn, size_t cn_sz)
+{
+	struct tls_test tt;
+	struct sa srv;
+	int err;
+
+	memset(&tt, 0, sizeof(tt));
+	tt.tls = srv_tls;
+
+	err = sa_set_str(&srv, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = tcp_listen(&tt.ts, &srv, server_conn_handler, &tt);
+	TEST_ERR(err);
+
+	err = tcp_sock_local_get(tt.ts, &srv);
+	TEST_ERR(err);
+
+	err = tcp_connect(&tt.tc_cli, &srv, client_estab_handler,
+			  client_recv_handler, client_close_handler, &tt);
+	TEST_ERR(err);
+
+	err = tls_start_tcp(&tt.sc_cli, cli_tls, tt.tc_cli, 0);
+	TEST_ERR(err);
+
+	err = tls_set_verify_server(tt.sc_cli, sni);
+	TEST_ERR(err);
+
+	err = re_main_timeout(800);
+	TEST_ERR(err);
+
+	if (tt.err)
+		err = tt.err;
+	else if (!tt.estab_cli || !tt.estab_srv)
+		err = EPROTO;
+	else
+		err = tls_peer_common_name(tt.sc_cli, cn, cn_sz);
+
+ out:
+	mem_deref(tt.sc_cli);
+	mem_deref(tt.sc_srv);
+	mem_deref(tt.tc_cli);
+	mem_deref(tt.tc_srv);
+	mem_deref(tt.ts);
+
+	return err;
+}
+
+
+int test_tls_sni_alt_name(void)
+{
+	static const struct {
+		const char *sni;
+		const char *host;  /* NULL: no match */
+	} testv[] = {
+		{NULL,                 "nosan"},  /* no SNI: first cert */
+		{"",                   "nosan"},
+		{"retest.client.org",  "client"},
+		{"alt1.retest.org",    "altname"},  /* after an IP SAN */
+		{"alt2.retest.org",    "altname"},  /* second DNS SAN */
+		{"127.0.0.1",          "altname"},  /* second IP SAN */
+		{"192.0.2.1",          NULL},
+		{"unknown.retest.org", NULL},
+		{"Mr Retest Alt Nam",  NULL},
+	};
+	struct tls *srv_tls = NULL;
+	struct tls *cli_tls = NULL;
+	char path[256];
+	char cn[64];
+	int err;
+
+	err = tls_alloc(&srv_tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	ASSERT_TRUE(!tls_sni_cert_host(NULL, "alt1.retest.org"));
+	ASSERT_TRUE(!tls_sni_cert_host(srv_tls, "retest.client.org"));
+
+	/* client.pem has no subjectAltName extension at all */
+	err  = tls_add_certf(srv_tls, test_datafile(path, sizeof(path),
+				"client.pem"), "nosan");
+	err |= tls_add_certf(srv_tls, test_datafile(path, sizeof(path),
+				"sni/client-interm.pem"), "client");
+	err |= tls_add_certf(srv_tls, test_datafile(path, sizeof(path),
+				"sni/server-altname.pem"), "altname");
+	TEST_ERR(err);
+
+	for (size_t i = 0; i < RE_ARRAY_SIZE(testv); i++) {
+		const char *host = tls_sni_cert_host(srv_tls, testv[i].sni);
+
+		if (testv[i].host) {
+			ASSERT_EQ(0, str_cmp(testv[i].host, host));
+		}
+		else {
+			ASSERT_TRUE(!host);
+		}
+	}
+
+	/* handshake: the server presents the SAN-matched certificate */
+	err = tls_alloc(&cli_tls, TLS_METHOD_TLS, NULL, NULL);
+	TEST_ERR(err);
+
+	err = tls_add_ca(cli_tls, test_datafile(path, sizeof(path),
+			 "sni/server-altname.pem"));
+	TEST_ERR(err);
+
+	err = sni_handshake(srv_tls, cli_tls, "alt2.retest.org",
+			    cn, sizeof(cn));
+	TEST_ERR(err);
+	ASSERT_EQ(0, str_cmp("Mr Retest Alt Name", cn));
+
+	/* handshake: the server rejects an SNI without a match */
+	err = sni_handshake(srv_tls, cli_tls, "unknown.retest.org",
+			    cn, sizeof(cn));
+	ASSERT_TRUE(err != 0);
+	err = 0;
+
+ out:
+	mem_deref(cli_tls);
+	mem_deref(srv_tls);
+
+	return err;
+}
+
+
 /**
  * Verify that tls_set_verify_server() rejects an IP-literal host when the
  * peer certificate has no matching iPAddress subjectAltName -- a CN of

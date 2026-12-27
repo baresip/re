@@ -156,7 +156,8 @@ static void queueh(int id, void *data, void *arg)
 	re_async_h *cb = work->cb;
 	void *cb_arg   = work->arg;
 	int err        = work->err;
-	work->cb = NULL;
+	work->cb  = NULL;
+	work->arg = NULL;
 	mtx_unlock(work->mtx);
 
 	if (cb)

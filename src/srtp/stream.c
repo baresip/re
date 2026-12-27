@@ -3,6 +3,7 @@
  *
  * Copyright (C) 2010 Creytiv.com
  */
+#include <string.h>
 #include <re_types.h>
 #include <re_mem.h>
 #include <re_mbuf.h>
@@ -26,7 +27,7 @@ static void stream_destructor(void *arg)
 }
 
 
-static struct srtp_stream *stream_find(struct srtp *srtp, uint32_t ssrc)
+struct srtp_stream *stream_find(struct srtp *srtp, uint32_t ssrc)
 {
 	struct le *le;
 
@@ -42,8 +43,7 @@ static struct srtp_stream *stream_find(struct srtp *srtp, uint32_t ssrc)
 }
 
 
-static int stream_new(struct srtp_stream **strmp, struct srtp *srtp,
-		      uint32_t ssrc)
+int stream_new(struct srtp_stream **strmp, struct srtp *srtp, uint32_t ssrc)
 {
 	struct srtp_stream *strm;
 
@@ -64,6 +64,26 @@ static int stream_new(struct srtp_stream **strmp, struct srtp *srtp,
 		*strmp = strm;
 
 	return 0;
+}
+
+
+/**
+ * Initialize a temporary (unlinked) stream, used on the receive path until
+ * a packet has been authenticated
+ *
+ * @param strm Stream to initialize
+ * @param ssrc SSRC
+ */
+void stream_tmp_init(struct srtp_stream *strm, uint32_t ssrc)
+{
+	if (!strm)
+		return;
+
+	memset(strm, 0, sizeof(*strm));
+
+	strm->ssrc = ssrc;
+	srtp_replay_init(&strm->replay_rtp);
+	srtp_replay_init(&strm->replay_rtcp);
 }
 
 

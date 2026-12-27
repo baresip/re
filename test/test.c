@@ -201,10 +201,16 @@ static const struct test tests[] = {
 	TEST(test_sip_auth),
 	TEST(test_sip_drequestf),
 	TEST(test_sip_dns),
+	TEST(test_sip_dns_cancel),
 	TEST(test_sip_hdr),
 	TEST(test_sip_param),
 	TEST(test_sip_parse),
+	TEST(test_sip_request_release),
+	TEST(test_sip_startline_dos),
 	TEST(test_sip_via),
+	TEST(test_sip_transp_conn_close),
+	TEST(test_sip_transp_flush_held),
+	TEST(test_sip_transp_tcp_close),
 	TEST(test_sip_transp_udp_sock),
 #ifdef USE_TLS
 	TEST(test_sip_transp_add_client_cert),
@@ -212,6 +218,8 @@ static const struct test tests[] = {
 #endif
 	TEST(test_fmt_trim),
 	TEST(test_sipevent),
+	TEST(test_sipreg_contact_rewrite),
+	TEST(test_sipreg_contact_rewrite_auth),
 	TEST(test_sipreg_tcp),
 #ifdef USE_TLS
 	TEST(test_sipreg_tls),
@@ -224,6 +232,11 @@ static const struct test tests[] = {
 	TEST(test_sipsess_100rel_caller_require),
 	TEST(test_sipsess_100rel_supported),
 	TEST(test_sipsess_blind_transfer),
+	TEST(test_sipsess_cancel_early),
+	TEST(test_sipsess_cancel_dns),
+	TEST(test_sipsess_cancel_reliable),
+	TEST(test_sipsess_cancel_reject_answer),
+	TEST(test_sipsess_cancel_paths),
 	TEST(test_sipsess_redirect),
 	TEST(test_sipsess_reject),
 	TEST(test_sipsess_update_no_sdp),
@@ -260,6 +273,7 @@ static const struct test tests[] = {
 	TEST(test_tls_cli_conn_change_cert),
 	TEST(test_tls_session_reuse_tls_v12),
 	TEST(test_tls_sni),
+	TEST(test_tls_sni_alt_name),
 	TEST(test_tls_verify_server_ip),
 #endif
 	TEST(test_thread),
@@ -300,6 +314,7 @@ static const struct test tests_integration[] = {
 	TEST(test_dns_http_integration),
 	TEST(test_dns_integration),
 	TEST(test_dns_nameservers),
+	TEST(test_ice_dead_pair),
 	TEST(test_net_dst_source_addr_get),
 	TEST(test_rtp_listen),
 	TEST(test_sip_drequestf_network),
@@ -449,6 +464,11 @@ static int test_exec(const struct test *test)
 	if (mstat_after.bytes_cur > mstat_before.bytes_cur) {
 		mem_debug();
 		re_assert(false && "Test leaks memory bytes");
+	}
+
+	if (err == ESKIPPED) {
+		re_fprintf(stderr, "\x1b[33mSKIPPED\x1b[;m: %s\n", test->name);
+		return 0;
 	}
 
 	return err;
@@ -1143,6 +1163,13 @@ void test_set_datapath(const char *path)
 const char *test_datapath(void)
 {
 	return datapath;
+}
+
+
+const char *test_datafile(char *path, size_t sz, const char *file)
+{
+	re_snprintf(path, sz, "%s/%s", datapath, file);
+	return path;
 }
 
 

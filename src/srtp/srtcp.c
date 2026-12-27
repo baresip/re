@@ -6,6 +6,7 @@
 #include <string.h>
 #include <re_types.h>
 #include <re_fmt.h>
+#include <re_mem.h>
 #include <re_mbuf.h>
 #include <re_list.h>
 #include <re_hmac.h>
@@ -143,7 +144,7 @@ int srtcp_encrypt(struct srtp *srtp, struct mbuf *mb)
 int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 {
 	size_t start, eix_start, pld_start;
-	struct srtp_stream *strm;
+	struct srtp_stream tmp, *strm;
 	struct comp *rtcp;
 	uint32_t v, ix;
 	uint32_t ssrc;
@@ -160,14 +161,16 @@ int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 	if (err)
 		return err;
 
-	err = stream_get(&strm, srtp, ssrc);
-	if (err)
-		return err;
-
 	pld_start = mb->pos;
 
 	if (mbuf_get_left(mb) < (4 + rtcp->tag_len))
 		return EBADMSG;
+
+	strm = stream_find(srtp, ssrc);
+	if (!strm) {
+		stream_tmp_init(&tmp, ssrc);
+		strm = &tmp;
+	}
 
 	/* Read out E-Bit, SRTCP-index and Authentication Tag */
 	eix_start = mb->end - (4 + rtcp->tag_len);
@@ -197,7 +200,7 @@ int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 		if (err)
 			return err;
 
-		if (0 != memcmp(tag, tag_pkt, rtcp->tag_len))
+		if (0 != mem_seccmp(tag, tag_pkt, rtcp->tag_len))
 			return EAUTH;
 
 		/*
@@ -278,7 +281,23 @@ int srtcp_decrypt(struct srtp *srtp, struct mbuf *mb)
 		if (err)
 			return err;
 
+		/*
+		 * SRTCP replay protection is as defined in Section 3.3.2,
+		 * but using the SRTCP index as the index i and a separate
+		 * Replay List that is specific to SRTCP.
+		 */
+		if (!srtp_replay_check(&strm->replay_rtcp, ix))
+			return EALREADY;
+
 		mb->end = tag_start;
+	}
+
+	if (strm == &tmp) {
+		err = stream_new(&strm, srtp, ssrc);
+		if (err)
+			return err;
+
+		strm->replay_rtcp = tmp.replay_rtcp;
 	}
 
 	mb->pos = start;

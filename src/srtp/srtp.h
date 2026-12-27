@@ -52,6 +52,9 @@ struct srtp {
 };
 
 
+struct srtp_stream *stream_find(struct srtp *srtp, uint32_t ssrc);
+int stream_new(struct srtp_stream **strmp, struct srtp *srtp, uint32_t ssrc);
+void stream_tmp_init(struct srtp_stream *strm, uint32_t ssrc);
 int stream_get(struct srtp_stream **strmp, struct srtp *srtp, uint32_t ssrc);
 int stream_get_seq(struct srtp_stream **strmp, struct srtp *srtp,
 		   uint32_t ssrc, uint16_t seq);
