@@ -83,6 +83,8 @@ static uint32_t local_itoa(char *buf, uint64_t n, uint8_t base, bool uc)
 	char *p = buf + (NUM_SIZE - 1);
 	uint32_t len;
 
+	re_assert(base == 10 || base == 16);
+
 	*p = '\0';
 
 	/* A constant base spares the 64-bit division for each digit */
