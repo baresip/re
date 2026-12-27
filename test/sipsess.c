@@ -85,6 +85,8 @@ struct test {
 	bool upd_b;
 	struct mbuf *desc;
 	bool blind_transfer;
+	uint16_t redirect_early;
+	bool redirect_route;
 	bool redirected;
 	uint16_t altaddr_port;
 	char close_reason[64];
@@ -567,21 +569,53 @@ static void conn_transfer_handler(const struct sip_msg *msg, void *arg)
 static void conn_redirect_handler(const struct sip_msg *msg, void *arg)
 {
 	struct test *test = arg;
-	int err;
+	struct sip_strans *st = NULL;
+	const struct sip_hdr *route;
+	int err = 0;
 
 	if (!test->redirected) {
 		test->redirected = true;
-		err = sip_replyf(test->sip, msg, 302, "Moved Temporarily",
-			"Contact: <sip:b@127.0.0.1:%u>\r\n\r\n",
+
+		/* Create an early dialog with another route set first */
+		if (test->redirect_early == 180) {
+			err = sip_treplyf(&st, NULL, test->sip, msg, false,
+				180, "Ringing",
+				"Record-Route: <sip:127.0.0.1:%u;lr;early>\r\n"
+				"Contact: <sip:early@127.0.0.1:%u>\r\n"
+				"Content-Length: 0\r\n\r\n",
+				test->altaddr_port, test->altaddr_port);
+		}
+		else if (test->redirect_early == 183) {
+			err = sip_treplyf(&st, NULL, test->sip, msg, false,
+				183, "Session Progress",
+				"Contact: <sip:early@127.0.0.1:%u>\r\n"
+				"Require: 100rel\r\n"
+				"RSeq: 70000\r\n"
+				"Content-Type: application/sdp\r\n"
+				"Content-Length: %zu\r\n\r\n%s",
+				test->altaddr_port, str_len(sdp_b), sdp_b);
+		}
+		if (err) {
+			abort_test(test, err);
+			return;
+		}
+
+		err = sip_treplyf(&st, NULL, test->sip, msg, false,
+			302, "Moved Temporarily",
+			"Contact: <sip:b@127.0.0.1:%u>\r\n"
+			"Content-Length: 0\r\n\r\n",
 			test->altaddr_port);
 		if (err)
 			abort_test(test, err);
 		return;
 	}
 
-	/* The 3xx did not create a dialog: the INVITE to the new target
-	 * must have no To-tag and keep the Call-ID (RFC 3261 8.1.3.4) */
-	if (pl_isset(&msg->to.tag) ||
+	/* The 3xx ended any early dialog: the INVITE to the new target must
+	 * have no To-tag and keep Call-ID and Route (RFC 3261 8.1.3.4) */
+	route = sip_msg_hdr(msg, SIP_HDR_ROUTE);
+	if (pl_isset(&msg->to.tag) || pl_strcmp(&msg->uri.user, "b") ||
+	    (route != NULL) != test->redirect_route ||
+	    (route && pl_strstr(&route->val, "early")) ||
 	    pl_strcmp(&msg->callid,
 		      sip_dialog_callid(sipsess_dialog(test->a)))) {
 		abort_test(test, EPROTO);
@@ -1769,10 +1803,11 @@ int test_sipsess_blind_transfer(void)
 }
 
 
-int test_sipsess_redirect(void)
+static int test_sipsess_redirect_base(uint16_t early, bool route)
 {
 	struct test test;
 	struct sa laddr, altaddr;
+	const char *routev[1];
 	char to_uri[256];
 	int err;
 	uint16_t port;
@@ -1782,7 +1817,10 @@ int test_sipsess_redirect(void)
 
 	test.rel100_a = REL100_ENABLED;
 	test.rel100_b = REL100_ENABLED;
-	test.conn_action = CONN_ANSWER;
+	test.redirect_early = early;
+	test.redirect_route = route;
+	test.conn_action = early == 183 ? CONN_PROGRESS : CONN_ANSWER;
+	test.prack_action = send_answer_b;
 
 	err = sip_alloc(&test.sip, NULL, 32, 32, 32,
 			"retest", exit_handler, NULL);
@@ -1816,13 +1854,15 @@ int test_sipsess_redirect(void)
 
 	/* Connect to "b" */
 	(void)re_snprintf(to_uri, sizeof(to_uri), "sip:b@127.0.0.1:%u", port);
+	routev[0] = to_uri;
 	err = sipsess_connect(&test.a, test.sock, to_uri, NULL,
-			      "sip:a@127.0.0.1", "a", NULL, 0,
+			      "sip:a@127.0.0.1", "a", routev, route ? 1 : 0,
 			      "application/sdp", NULL, NULL, false,
 			      callid, desc_handler_a,
 			      offer_handler_a, answer_handler_a, NULL,
 			      estab_handler_a, NULL, NULL,
-			      close_handler, &test, NULL);
+			      close_handler, &test,
+			      early == 183 ? "Supported: 100rel\r\n" : NULL);
 	mem_deref(callid);
 	TEST_ERR(err);
 
@@ -1845,6 +1885,7 @@ int test_sipsess_redirect(void)
 	ASSERT_TRUE(!test.answr_b);
 
  out:
+	tmr_cancel(&test.ans_tmr);
 	test.a = mem_deref(test.a);
 	test.b = mem_deref(test.b);
 
@@ -1854,6 +1895,36 @@ int test_sipsess_redirect(void)
 	sip_close(test.sip, false);
 	test.sip = mem_deref(test.sip);
 
+	if (early == 183)
+		mem_deref(test.desc);
+
+	return err;
+}
+
+
+int test_sipsess_redirect(void)
+{
+	int err;
+
+	/* 302 only, without and with an outbound route */
+	err = test_sipsess_redirect_base(0, false);
+	TEST_ERR(err);
+
+	err = test_sipsess_redirect_base(0, true);
+	TEST_ERR(err);
+
+	/* 302 after an early dialog */
+	err = test_sipsess_redirect_base(180, false);
+	TEST_ERR(err);
+
+	err = test_sipsess_redirect_base(180, true);
+	TEST_ERR(err);
+
+	/* 302 after an early dialog with a reliable SDP answer */
+	err = test_sipsess_redirect_base(183, false);
+	TEST_ERR(err);
+
+ out:
 	return err;
 }
 
