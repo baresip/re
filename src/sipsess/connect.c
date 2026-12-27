@@ -253,6 +253,10 @@ static void invite_resp_handler(int err, const struct sip_msg *msg, void *arg)
 			if (err)
 				goto out;
 
+			/* Forget reliable responses of the old target */
+			sess->rel_seq   = 0;
+			sess->neg_state = SDP_NEG_NONE;
+
 			err = invite(sess);
 			if (err)
 				goto out;
