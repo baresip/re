@@ -79,30 +79,30 @@ static int write_padded(const char *p, size_t sz, size_t pad, char pch,
 
 static uint32_t local_itoa(char *buf, uint64_t n, uint8_t base, bool uc)
 {
-	char c, *p = buf + (NUM_SIZE - 1);
-	uint32_t len = 1;
-	const char a = uc ? 'A' : 'a';
+	const char *hex = uc ? "0123456789ABCDEF" : "0123456789abcdef";
+	char *p = buf + (NUM_SIZE - 1);
+	uint32_t len;
 
 	*p = '\0';
-	do {
-		const uint64_t dv  = n / base;
-		const uint64_t mul = dv * base;
 
-		c = (char)(n - mul);
+	/* A constant base spares the 64-bit division for each digit */
+	if (base == 16) {
+		do {
+			*--p = hex[n & 0xf];
+			n >>= 4;
+		} while (n != 0);
+	}
+	else {
+		do {
+			*--p = '0' + (char)(n % 10);
+			n /= 10;
+		} while (n != 0);
+	}
 
-		if (c < 10)
-			*--p = '0' + c;
-		else
-			*--p = a + (c - 10);
+	len = (uint32_t)(buf + NUM_SIZE - 1 - p);
+	memmove(buf, p, len + 1);
 
-		n = dv;
-		++len;
-
-	} while (n != 0);
-
-	memmove(buf, p, len);
-
-	return len - 1;
+	return len;
 }
 
 
