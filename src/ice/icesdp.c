@@ -319,7 +319,7 @@ static int cand_decode(struct icem *icem, const char *val)
 	cid = pl_u32(&compid);
 
 	/* check for mdns .local address */
-	if (pl_strstr(&addr, ".local") != NULL) {
+	if (0 == re_regex(addr.p, addr.l, ".local$")) {
 		/* try non blocking getaddr mdns resolution */
 		icem_printf(icem, "mDNS remote cand: %r\n", &addr);
 		icem->rcand_wait = true;
