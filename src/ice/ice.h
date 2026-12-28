@@ -52,6 +52,7 @@ struct icem {
 	struct sa stun_srv;          /**< STUN Server IP address and port    */
 	struct list lcandl;          /**< List of local candidates           */
 	struct list rcandl;          /**< List of remote candidates          */
+	struct list lookupl;         /**< List of pending mDNS lookups       */
 	struct list checkl;          /**< Check List of cand pairs (sorted)  */
 	struct list validl;          /**< Valid List of cand pairs (sorted)  */
 	uint64_t tiebrk;             /**< Tie-break value for roleconflict   */
@@ -184,6 +185,10 @@ int  icecomp_debug(struct re_printf *pf, const struct icem_comp *comp);
 void icem_conncheck_schedule_check(struct icem *icem);
 void icem_conncheck_continue(struct icem *icem);
 int  icem_conncheck_send(struct ice_candpair *cp, bool use_cand, bool trigger);
+
+
+/* icesdp */
+void icem_lookup_detach(struct icem *icem);
 
 
 /* icestr */

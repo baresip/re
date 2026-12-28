@@ -40,6 +40,7 @@ static const char rel_port_str[] = "rport";
 
 
 struct rcand {
+	struct le le;
 	int ai_family;
 	struct icem *icem;
 	enum ice_cand_type type;
@@ -205,6 +206,29 @@ static int media_pwd_decode(struct icem *icem, const char *value)
 }
 
 
+/**
+ * Detach all pending mDNS lookups, their results will be ignored
+ *
+ * A lookup can outlive the ICE Media object, but must not keep it alive.
+ *
+ * @param icem  ICE Media object
+ */
+void icem_lookup_detach(struct icem *icem)
+{
+	struct le *le;
+
+	if (!icem)
+		return;
+
+	while ((le = list_head(&icem->lookupl))) {
+		struct rcand *rcand = le->data;
+
+		list_unlink(&rcand->le);
+		rcand->icem = NULL;
+	}
+}
+
+
 static int getaddr_rcand(void *arg)
 {
 	struct rcand *rcand = arg;
@@ -238,7 +262,7 @@ static void delayed_rcand(int err, void *arg)
 {
 	struct rcand *rcand = arg;
 
-	if (err)
+	if (err || !rcand->icem)
 		goto out;
 
 	if (!rcand->icem->rcand_wait) {
@@ -263,7 +287,7 @@ static void rcand_dealloc(void *arg)
 {
 	struct rcand *rcand = arg;
 
-	mem_deref(rcand->icem);
+	list_unlink(&rcand->le);
 	mem_deref((char *)rcand->foundation.p);
 }
 
@@ -331,7 +355,8 @@ static int cand_decode(struct icem *icem, const char *val)
 			return ENOMEM;
 
 		rcand->ai_family = AF_INET;
-		rcand->icem	 = mem_ref(icem);
+		rcand->icem	 = icem;
+		list_append(&icem->lookupl, &rcand->le, rcand);
 		rcand->type	 = ice_cand_name2type(type);
 		rcand->cid	 = cid;
 		rcand->prio	 = pl_u32(&prio);
@@ -356,7 +381,8 @@ static int cand_decode(struct icem *icem, const char *val)
 			return ENOMEM;
 
 		rcand6->ai_family = AF_INET6;
-		rcand6->icem	  = mem_ref(icem);
+		rcand6->icem	  = icem;
+		list_append(&icem->lookupl, &rcand6->le, rcand6);
 		rcand6->type	  = ice_cand_name2type(type);
 		rcand6->cid	  = cid;
 		rcand6->prio	  = pl_u32(&prio);

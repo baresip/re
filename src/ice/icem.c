@@ -53,6 +53,7 @@ static void icem_destructor(void *data)
 
 	tmr_cancel(&icem->tmr_rcand);
 	tmr_cancel(&icem->tmr_pace);
+	icem_lookup_detach(icem);
 	list_flush(&icem->compl);
 	list_flush(&icem->validl);
 	list_flush(&icem->checkl);
@@ -109,6 +110,7 @@ int  icem_alloc(struct icem **icemp, enum ice_role role, int proto, int layer,
 	tmr_init(&icem->tmr_rcand);
 	list_init(&icem->lcandl);
 	list_init(&icem->rcandl);
+	list_init(&icem->lookupl);
 	list_init(&icem->checkl);
 	list_init(&icem->validl);
 
