@@ -399,9 +399,14 @@ static int cand_decode(struct icem *icem, const char *val)
 		return err;
 	}
 
+	/* ignore candidates with unsupported address, e.g. FQDN (RFC 8839) */
 	err = sa_set(&caddr, &addr, pl_u32(&port));
-	if (err)
-		return err;
+	if (err) {
+		DEBUG_INFO("<%s> ignoring candidate with"
+			   " unsupported address (%r:%r)\n",
+			   icem->name, &cand_type, &addr);
+		return 0;
+	}
 
 	/* add only if not exist */
 	if (icem_cand_find(&icem->rcandl, cid, &caddr))

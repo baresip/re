@@ -898,6 +898,39 @@ static int test_ice_cand_attribute(void)
 }
 
 
+/* Unsupported FQDN candidates are ignored, without returning an error */
+static int test_ice_cand_fqdn(void)
+{
+	static const char *fqdnv[] = {
+		"1 1 UDP 2130706431 example.com 5000 typ host",
+		"1 1 UDP 2130706431 foo.local.example.com 5000 typ host",
+		"1 1 UDP 2130706431 foo.local. 5000 typ host",
+	};
+	struct icem *icem = NULL;
+	int err;
+
+	err = icem_alloc(&icem, ICE_ROLE_CONTROLLING, IPPROTO_UDP, 0,
+			 0x1234567890abcdefULL, "ufrg",
+			 "passwordpasswordpassword", NULL, NULL);
+	TEST_ERR(err);
+
+	for (size_t i=0; i<RE_ARRAY_SIZE(fqdnv); i++) {
+		err = icem_sdp_decode(icem, "candidate", fqdnv[i]);
+		TEST_ERR(err);
+		TEST_ASSERT(list_isempty(icem_rcandl(icem)));
+	}
+
+	/* a valid candidate is still added */
+	err = icem_sdp_decode(icem, "candidate", testv[0]);
+	TEST_ERR(err);
+	TEST_EQUALS(1, list_count(icem_rcandl(icem)));
+
+ out:
+	mem_deref(icem);
+	return err;
+}
+
+
 int test_ice_cand(void)
 {
 	int err = 0;
@@ -909,6 +942,9 @@ int test_ice_cand(void)
 	TEST_ERR(err);
 
 	err = test_ice_cand_attribute();
+	TEST_ERR(err);
+
+	err = test_ice_cand_fqdn();
 	TEST_ERR(err);
 
 out:
