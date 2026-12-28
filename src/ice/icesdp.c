@@ -267,7 +267,7 @@ static void delayed_rcand(int err, void *arg)
 
 	if (!rcand->icem->rcand_wait) {
 		DEBUG_WARNING("late mDNS candidate: %s - %J\n", rcand->domain,
-			      rcand->caddr);
+			      &rcand->caddr);
 		goto out;
 	}
 
