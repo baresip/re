@@ -182,9 +182,8 @@ void aubuf_set_id(struct aubuf *ab, struct pl *id)
 
 /**
  * Sets the live stream flag on/off. If activated the audio buffer drops old
- * frames on the first read that is not filling, and on the first such read
- * after a flush (aubuf_resize() flushes), keeping at least `min_sz` bytes
- * and one read.
+ * frames on the first successful read to keep the latency under `min_sz`
+ * bytes on startup.
  * Default: `live` is true.
  *
  * @param ab   Audio buffer
@@ -379,9 +378,9 @@ void aubuf_read_auframe(struct aubuf *ab, struct auframe *af)
 	drop = ab->trim && ab->wish_sz;
 	keep = max(ab->wish_sz, sz);
 	cur  = ab->cur_sz;
-	while (drop) {
-		struct frame *f = list_ledata(ab->afl.head);
-		if (!f || ab->cur_sz - mbuf_get_left(f->mb) < keep)
+	while (drop && ab->afl.head) {
+		struct frame *f = ab->afl.head->data;
+		if (ab->cur_sz - mbuf_get_left(f->mb) < keep)
 			break;
 
 		ab->cur_sz -= mbuf_get_left(f->mb);
