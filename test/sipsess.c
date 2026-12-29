@@ -600,6 +600,7 @@ struct cancel_scenario {
 	enum cancel_finish finish;
 	bool no_offer;
 	bool prack_pending;
+	bool close_all;
 	bool accept_after_prack;
 	bool barrier;
 	bool expect_cancel;
@@ -1220,7 +1221,10 @@ static int cancel_test_run(const struct cancel_scenario *scenario,
 	ASSERT_TRUE(!t.callback);
 	if (t.scenario->prack_pending) {
 		ASSERT_EQ(2, mem_nrefs(sock));
-		sip_close(sip, true);
+		if (t.scenario->close_all)
+			sipsess_close_all(sock);
+		else
+			sip_close(sip, true);
 	}
 
 	ASSERT_EQ(1, mem_nrefs(sock));
@@ -1291,6 +1295,11 @@ int test_sipsess_cancel_reliable(void)
 		{
 			.name = "PRACK pending", .reply = REPLY_RELIABLE,
 			.prack_pending = true, .expect_cancel = true,
+		},
+		{
+			.name = "PRACK pending, close all",
+			.reply = REPLY_RELIABLE, .prack_pending = true,
+			.close_all = true, .expect_cancel = true,
 		},
 	};
 
