@@ -36,15 +36,6 @@ struct sip_dialog {
 	size_t rend;
 	enum sip_transp tp;
 	uint32_t srcport;
-
-	/** State before a provisional response created an early dialog */
-	struct {
-		struct mbuf *mb;
-		size_t cpos;
-		size_t rpos;
-		size_t rend;
-		enum sip_transp tp;
-	} init;
 };
 
 
@@ -63,7 +54,6 @@ static void destructor(void *arg)
 	mem_deref(dlg->rtag);
 	mem_deref(dlg->uri);
 	mem_deref(dlg->mb);
-	mem_deref(dlg->init.mb);
 }
 
 
@@ -343,14 +333,6 @@ int sip_dialog_create(struct sip_dialog *dlg, const struct sip_msg *msg)
 	if (err)
 		goto out;
 
-	if (!msg->req && msg->scode < 200) {
-		dlg->init.mb   = mem_ref(dlg->mb);
-		dlg->init.cpos = dlg->cpos;
-		dlg->init.rpos = dlg->rpos;
-		dlg->init.rend = dlg->rend;
-		dlg->init.tp   = dlg->tp;
-	}
-
 	mem_deref(dlg->mb);
 	mem_deref(dlg->uri);
 
@@ -551,10 +533,9 @@ int sip_dialog_update(struct sip_dialog *dlg, const struct sip_msg *msg)
 
 
 /**
- * Set a new remote target for a SIP Dialog that is not confirmed yet,
+ * Set a new remote target for a SIP Dialog that is not established yet,
  * e.g. when following a 3xx redirect (RFC 3261 8.1.3.4). Only the
- * Request-URI changes; Route, To (without tag), From and Call-ID are kept.
- * An early dialog is reset to its state before the provisional response.
+ * Request-URI changes, To (without tag), From and Call-ID are kept.
  *
  * @param dlg SIP Dialog
  * @param uri New remote target URI
@@ -563,45 +544,34 @@ int sip_dialog_update(struct sip_dialog *dlg, const struct sip_msg *msg)
  */
 int sip_dialog_set_uri(struct sip_dialog *dlg, const struct pl *uri)
 {
-	struct uri route;
 	char *nuri;
-	bool early;
 	int err;
 
-	if (!dlg || !pl_isset(uri))
-		return EINVAL;
-
-	early = sip_dialog_established(dlg);
-	if (early && !dlg->init.mb)
+	if (!dlg || !pl_isset(uri) || sip_dialog_established(dlg))
 		return EINVAL;
 
 	err = pl_strdup(&nuri, uri);
 	if (err)
 		return err;
 
-	err = route_decode(&route, early ? dlg->init.mb : dlg->mb,
-			   early ? dlg->init.rend : dlg->rend, nuri);
-	if (err) {
-		mem_deref(nuri);
-		return err;
-	}
+	/* Without an outbound route the route follows the target */
+	if (dlg->route.scheme.p == dlg->uri) {
 
-	if (early) {
-		mem_deref(dlg->mb);
-		dlg->mb   = dlg->init.mb;
-		dlg->rend = dlg->init.rend;
-		dlg->rpos = dlg->init.rpos;
-		dlg->cpos = dlg->init.cpos;
-		dlg->tp   = dlg->init.tp;
-		dlg->rtag = mem_deref(dlg->rtag);
-		dlg->rseq = 0;
+		struct uri tmp;
+		struct pl pl;
 
-		dlg->init.mb = NULL;
+		pl_set_str(&pl, nuri);
+		err = uri_decode(&tmp, &pl);
+		if (err) {
+			mem_deref(nuri);
+			return err;
+		}
+
+		dlg->route = tmp;
 	}
 
 	mem_deref(dlg->uri);
-	dlg->uri   = nuri;
-	dlg->route = route;
+	dlg->uri = nuri;
 
 	return 0;
 }
