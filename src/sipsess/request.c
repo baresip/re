@@ -28,8 +28,9 @@ static void destructor(void *arg)
 	mem_deref(req->body);
 	mem_deref(req->req);
 
-	/* wait for pending requests */
-	if (req->sess->terminated && !req->sess->requestl.head)
+	/* wait for pending requests, unless the session is being destroyed */
+	if (req->sess->terminated && !req->sess->requestl.head &&
+	    mem_nrefs(req->sess))
 		mem_deref(req->sess);
 }
 

@@ -182,6 +182,9 @@ int sipsess_prack(struct sipsess *sess, uint32_t cseq, uint32_t rseq,
 	if (err)
 		goto out;
 
+	/* The PRACK owns the request */
+	prack->req->le.data = prack;
+
 	prack->cseq = cseq;
 	prack->rseq = rseq;
 	err = pl_strdup(&prack->met, met);
