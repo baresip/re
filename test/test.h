@@ -279,8 +279,11 @@ int test_trice_checklist(void);
 int test_trice_loop(void);
 int test_remain(void);
 int test_re_assert_se(void);
+int test_rtmp_amf_depth(void);
+int test_rtmp_chunk_limits(void);
 int test_rtmp_play(void);
 int test_rtmp_publish(void);
+int test_rtmp_reassembly(void);
 #ifdef USE_TLS
 int test_rtmps_publish(void);
 #endif

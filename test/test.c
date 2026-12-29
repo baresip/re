@@ -167,8 +167,11 @@ static const struct test tests[] = {
 	TEST(test_pcp),
 	TEST(test_remain),
 	TEST(test_re_assert_se),
+	TEST(test_rtmp_amf_depth),
+	TEST(test_rtmp_chunk_limits),
 	TEST(test_rtmp_play),
 	TEST(test_rtmp_publish),
+	TEST(test_rtmp_reassembly),
 #ifdef USE_TLS
 	TEST(test_rtmps_publish),
 #endif

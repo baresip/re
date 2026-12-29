@@ -581,7 +581,14 @@ static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
 
 	/* re-assembly of fragments */
 	if (conn->mb) {
-		const size_t len = mbuf_get_left(mb_pkt), pos = conn->mb->pos;
+		const size_t len = mbuf_get_left(mb_pkt);
+
+		/* discard consumed data, so that the buffer is bounded */
+		if (conn->mb->pos > 0) {
+			err = mbuf_shift(conn->mb, -(ssize_t)conn->mb->pos);
+			if (err)
+				goto out;
+		}
 
 		if ((mbuf_get_left(conn->mb) + len) > RTMP_MESSAGE_LEN_MAX) {
 			err = EOVERFLOW;
@@ -595,7 +602,7 @@ static void tcp_recv_handler(struct mbuf *mb_pkt, void *arg)
 		if (err)
 			goto out;
 
-		conn->mb->pos = pos;
+		conn->mb->pos = 0;
 	}
 	else {
 		conn->mb = mem_ref(mb_pkt);
