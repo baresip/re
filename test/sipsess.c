@@ -86,6 +86,9 @@ struct test {
 	bool upd_b;
 	struct mbuf *desc;
 	bool blind_transfer;
+	bool redirect_early;
+	bool redirected;
+	bool redirect_closed;
 	uint16_t altaddr_port;
 	char close_reason[64];
 	int err;
@@ -561,6 +564,60 @@ static void conn_transfer_handler(const struct sip_msg *msg, void *arg)
 	}
 
 	return;
+}
+
+
+static void conn_redirect_handler(const struct sip_msg *msg, void *arg)
+{
+	struct test *test = arg;
+	struct sip_strans *st = NULL;
+	int err = 0;
+
+	if (!test->redirected) {
+		test->redirected = true;
+
+		if (test->redirect_early)
+			err = sip_treplyf(&st, NULL, test->sip, msg, false,
+				180, "Ringing",
+				"Contact: <sip:b@127.0.0.1:%u>\r\n"
+				"Content-Length: 0\r\n\r\n",
+				test->altaddr_port);
+
+		err |= sip_treplyf(&st, NULL, test->sip, msg, false,
+			302, "Moved Temporarily",
+			"Contact: <sip:b@127.0.0.1:%u>\r\n"
+			"Content-Length: 0\r\n\r\n",
+			test->altaddr_port);
+		if (err)
+			abort_test(test, err);
+		return;
+	}
+
+	/* The 3xx did not create a dialog: the INVITE to the new target
+	 * must have no To-tag and keep the Call-ID (RFC 3261 8.1.3.4) */
+	if (pl_isset(&msg->to.tag) ||
+	    pl_strcmp(&msg->callid,
+		      sip_dialog_callid(sipsess_dialog(test->a)))) {
+		abort_test(test, EPROTO);
+		return;
+	}
+
+	conn_handler(msg, arg);
+}
+
+
+static void close_redirect_handler(int err, const struct sip_msg *msg,
+				   void *arg)
+{
+	struct test *test = arg;
+
+	if (err || !msg || msg->scode != 302) {
+		close_handler(err, msg, arg);
+		return;
+	}
+
+	test->redirect_closed = true;
+	re_cancel();
 }
 
 
@@ -1737,6 +1794,124 @@ int test_sipsess_blind_transfer(void)
 	sip_close(test.sip, false);
 	test.sip = mem_deref(test.sip);
 
+	return err;
+}
+
+
+static int test_sipsess_redirect_base(bool route, bool early)
+{
+	struct test test;
+	struct sa laddr, altaddr;
+	const char *routev[1];
+	char to_uri[256];
+	int err;
+	uint16_t port;
+	char *callid;
+
+	memset(&test, 0, sizeof(test));
+
+	test.rel100_a = REL100_ENABLED;
+	test.rel100_b = REL100_ENABLED;
+	test.conn_action = CONN_ANSWER;
+	test.redirect_early = early;
+
+	err = sip_alloc(&test.sip, NULL, 32, 32, 32,
+			"retest", exit_handler, NULL);
+	TEST_ERR(err);
+
+	(void)sa_set_str(&laddr, "127.0.0.1", 0);
+	err = sip_transp_add(test.sip, SIP_TRANSP_UDP, &laddr);
+	TEST_ERR(err);
+
+	err = sip_transp_laddr(test.sip, &laddr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+
+	port = sa_port(&laddr);
+
+	err = sipsess_listen(&test.sock, test.sip, 32, conn_redirect_handler,
+		&test);
+	TEST_ERR(err);
+
+	(void)sa_set_str(&altaddr, "127.0.0.1", 0);
+	err = sip_transp_add(test.sip, SIP_TRANSP_UDP, &altaddr);
+	TEST_ERR(err);
+
+	err = sip_transp_laddr(test.sip, &altaddr, SIP_TRANSP_UDP, NULL);
+	TEST_ERR(err);
+
+	test.altaddr_port = sa_port(&altaddr);
+
+	err = str_x64dup(&callid, rand_u64());
+	if (err)
+		goto out;
+
+	/* Connect to "b" */
+	(void)re_snprintf(to_uri, sizeof(to_uri), "sip:b@127.0.0.1:%u", port);
+	routev[0] = to_uri;
+	err = sipsess_connect(&test.a, test.sock, to_uri, NULL,
+			      "sip:a@127.0.0.1", "a", routev, route ? 1 : 0,
+			      "application/sdp", NULL, NULL, false,
+			      callid, desc_handler_a,
+			      offer_handler_a, answer_handler_a, NULL,
+			      estab_handler_a, NULL, NULL,
+			      close_redirect_handler, &test, NULL);
+	mem_deref(callid);
+	TEST_ERR(err);
+
+	err = re_main_timeout(200);
+	TEST_ERR(err);
+
+	if (test.err) {
+		err = test.err;
+		TEST_ERR(err);
+	}
+
+	/* okay here -- verify */
+	ASSERT_TRUE(test.redirected);
+	ASSERT_EQ(early, test.redirect_closed);
+	if (early) {
+		ASSERT_TRUE(!test.estab_a);
+		ASSERT_TRUE(!test.offer_b);
+		goto out;
+	}
+
+	ASSERT_TRUE(test.estab_a);
+	ASSERT_TRUE(test.estab_b);
+	ASSERT_TRUE(test.desc);
+	ASSERT_TRUE(test.answr_a);
+	ASSERT_TRUE(test.offer_b);
+	ASSERT_TRUE(!test.offer_a);
+	ASSERT_TRUE(!test.answr_b);
+
+ out:
+	test.a = mem_deref(test.a);
+	test.b = mem_deref(test.b);
+
+	sipsess_close_all(test.sock);
+	test.sock = mem_deref(test.sock);
+
+	sip_close(test.sip, false);
+	test.sip = mem_deref(test.sip);
+
+	return err;
+}
+
+
+int test_sipsess_redirect(void)
+{
+	int err;
+
+	err = test_sipsess_redirect_base(false, false);
+	TEST_ERR(err);
+
+	err = test_sipsess_redirect_base(true, false);
+	TEST_ERR(err);
+
+	/* A 3xx in an early dialog is not followed, but closes the session */
+	err = test_sipsess_redirect_base(false, true);
+	TEST_ERR(err);
+
+ out:
 	return err;
 }
 
