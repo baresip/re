@@ -244,18 +244,12 @@ static void invite_resp_handler(int err, const struct sip_msg *msg, void *arg)
 
 			mem_deref(uri);
 		}
-		else {
-			/* Redirect to first Contact. A 3xx does not create
-			 * a dialog, so keep To (without tag), From and
-			 * Call-ID (RFC 3261 8.1.3.4) */
+		else if (!sip_dialog_established(sess->dlg)) {
+			/* Redirect to first Contact */
 
 			err = sip_dialog_set_uri(sess->dlg, &addr.auri);
 			if (err)
 				goto out;
-
-			/* Forget reliable responses of the old target */
-			sess->rel_seq   = 0;
-			sess->neg_state = SDP_NEG_NONE;
 
 			err = invite(sess);
 			if (err)
