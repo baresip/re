@@ -86,6 +86,23 @@ static struct rtmp_chunk *find_chunk(const struct list *chunkl,
 }
 
 
+static int append_payload(struct mbuf *msg, struct mbuf *mb, size_t len)
+{
+	int err;
+
+	if (!len)
+		return 0;
+
+	err = mbuf_write_mem(msg, mbuf_buf(mb), len);
+	if (err)
+		return err;
+
+	mbuf_advance(mb, len);
+
+	return 0;
+}
+
+
 /*
  * Stateful RTMP de-chunker for receiving complete messages
  */
@@ -116,7 +133,7 @@ int rtmp_dechunker_receive(struct rtmp_dechunker *rd, struct mbuf *mb)
 {
 	struct rtmp_header hdr;
 	struct rtmp_chunk *chunk;
-	size_t chunk_sz, left, msg_len;
+	size_t chunk_sz, left;
 	int err;
 
 	if (!rd || !mb)
@@ -126,13 +143,16 @@ int rtmp_dechunker_receive(struct rtmp_dechunker *rd, struct mbuf *mb)
 	if (err)
 		return err;
 
+	if (hdr.length > RTMP_MESSAGE_LEN_MAX)
+		return EOVERFLOW;
+
 	/* find preceding chunk, from chunk id */
 	chunk = find_chunk(&rd->chunkl, hdr.chunk_id);
 	if (!chunk) {
 
 		/* only type 0 can create a new chunk stream */
 		if (hdr.format == 0) {
-			if (list_count(&rd->chunkl) > MAX_CHUNKS)
+			if (list_count(&rd->chunkl) >= MAX_CHUNKS)
 				return EOVERFLOW;
 
 			chunk = create_chunk(&rd->chunkl, &hdr);
@@ -164,24 +184,20 @@ int rtmp_dechunker_receive(struct rtmp_dechunker *rd, struct mbuf *mb)
 			chunk->hdr.timestamp_delta = hdr.timestamp_delta;
 		}
 
-		msg_len = chunk->hdr.length;
+		chunk->mb = mem_deref(chunk->mb);
 
-		chunk_sz = min(msg_len, rd->chunk_sz);
+		chunk_sz = min(chunk->hdr.length, rd->chunk_sz);
 
 		if (mbuf_get_left(mb) < chunk_sz)
 			return ENODATA;
 
-		mem_deref(chunk->mb);
-		chunk->mb = mbuf_alloc(msg_len);
+		chunk->mb = mbuf_alloc(chunk_sz);
 		if (!chunk->mb)
 			return ENOMEM;
 
-		err = mbuf_read_mem(mb, chunk->mb->buf, chunk_sz);
+		err = append_payload(chunk->mb, mb, chunk_sz);
 		if (err)
 			return err;
-
-		chunk->mb->pos = chunk_sz;
-		chunk->mb->end = chunk_sz;
 
 		chunk->hdr.format = hdr.format;
 		chunk->hdr.ext_ts = hdr.ext_ts;
@@ -208,7 +224,8 @@ int rtmp_dechunker_receive(struct rtmp_dechunker *rd, struct mbuf *mb)
 
 		if (!chunk->mb) {
 
-			chunk->mb = mbuf_alloc(chunk->hdr.length);
+			chunk->mb = mbuf_alloc(min(chunk->hdr.length,
+						   rd->chunk_sz));
 			if (!chunk->mb)
 				return ENOMEM;
 
@@ -220,26 +237,23 @@ int rtmp_dechunker_receive(struct rtmp_dechunker *rd, struct mbuf *mb)
 			chunk->hdr.timestamp += chunk->hdr.timestamp_delta;
 		}
 
-		left = mbuf_get_space(chunk->mb);
+		left = chunk->hdr.length - chunk->mb->end;
 
 		chunk_sz = min(left, rd->chunk_sz);
 
 		if (mbuf_get_left(mb) < chunk_sz)
 			return ENODATA;
 
-		err = mbuf_read_mem(mb, mbuf_buf(chunk->mb), chunk_sz);
+		err = append_payload(chunk->mb, mb, chunk_sz);
 		if (err)
 			return err;
-
-		chunk->mb->pos += chunk_sz;
-		chunk->mb->end += chunk_sz;
 		break;
 
 	default:
 		return EPROTO;
 	}
 
-	if (chunk->mb->pos >= chunk->mb->size) {
+	if (chunk->mb->end >= chunk->hdr.length) {
 
 		struct mbuf *buf;
 
@@ -248,7 +262,8 @@ int rtmp_dechunker_receive(struct rtmp_dechunker *rd, struct mbuf *mb)
 		buf = chunk->mb;
 		chunk->mb = NULL;
 
-		err = rd->chunkh(&chunk->hdr, buf, rd->arg);
+		if (buf->end)
+			err = rd->chunkh(&chunk->hdr, buf, rd->arg);
 
 		mem_deref(buf);
 	}

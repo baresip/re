@@ -18,15 +18,17 @@
 
 
 enum {
-	AMF_HASH_SIZE = 32
+	AMF_HASH_SIZE = 32,
+	AMF_MAX_DEPTH = 32,
 };
 
 
 static int amf_decode_value(struct odict *dict, const char *key,
-			    struct mbuf *mb);
+			    struct mbuf *mb, unsigned depth);
 
 
-static int amf_decode_object(struct odict *dict, struct mbuf *mb)
+static int amf_decode_object(struct odict *dict, struct mbuf *mb,
+			     unsigned depth)
 {
 	char *key = NULL;
 	uint16_t len;
@@ -60,7 +62,7 @@ static int amf_decode_object(struct odict *dict, struct mbuf *mb)
 		if (err)
 			return err;
 
-		err = amf_decode_value(dict, key, mb);
+		err = amf_decode_value(dict, key, mb, depth);
 
 		key = mem_deref(key);
 
@@ -73,7 +75,7 @@ static int amf_decode_object(struct odict *dict, struct mbuf *mb)
 
 
 static int amf_decode_value(struct odict *dict, const char *key,
-			    struct mbuf *mb)
+			    struct mbuf *mb, unsigned depth)
 {
 	union {
 		uint64_t i;
@@ -145,11 +147,14 @@ static int amf_decode_value(struct odict *dict, const char *key,
 		/* fallthrough */
 
 	case RTMP_AMF_TYPE_OBJECT:
+		if (depth >= AMF_MAX_DEPTH)
+			return EOVERFLOW;
+
 		err = odict_alloc(&object, 32);
 		if (err)
 			return err;
 
-		err = amf_decode_object(object, mb);
+		err = amf_decode_object(object, mb, depth + 1);
 		if (err) {
 			mem_deref(object);
 			return err;
@@ -161,6 +166,9 @@ static int amf_decode_value(struct odict *dict, const char *key,
 		break;
 
 	case RTMP_AMF_TYPE_STRICT_ARRAY:
+		if (depth >= AMF_MAX_DEPTH)
+			return EOVERFLOW;
+
 		if (mbuf_get_left(mb) < 4)
 			return ENODATA;
 
@@ -178,7 +186,7 @@ static int amf_decode_value(struct odict *dict, const char *key,
 
 			re_snprintf(ix, sizeof(ix), "%u", i);
 
-			err = amf_decode_value(object, ix, mb);
+			err = amf_decode_value(object, ix, mb, depth + 1);
 			if (err) {
 				mem_deref(object);
 				return err;
@@ -220,7 +228,7 @@ int rtmp_amf_decode(struct odict **msgp, struct mbuf *mb)
 		re_snprintf(key, sizeof(key), "%u", ix++);
 
 		/* note: key is the numerical index */
-		err = amf_decode_value(msg, key, mb);
+		err = amf_decode_value(msg, key, mb, 0);
 		if (err)
 			goto out;
 	}

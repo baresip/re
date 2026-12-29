@@ -855,3 +855,389 @@ out:
 	return err;
 }
 #endif
+
+
+struct raw_test {
+	struct tcp_sock *ts;
+	struct tcp_conn *tc;
+	struct rtmp_conn *conn;
+	struct mbuf *mb;
+	unsigned n_cmd;
+	unsigned n_cmd_exp;
+	bool closed;
+	int close_err;
+	int err;
+};
+
+
+static void raw_cmd_handler(const struct odict *msg, void *arg)
+{
+	struct raw_test *rt = arg;
+	int err = 0;
+
+	TEST_STRCMP("test", 4, odict_string(msg, "0"),
+		    str_len(odict_string(msg, "0")));
+
+ out:
+	if (err)
+		rt->err = err;
+
+	if (++rt->n_cmd >= rt->n_cmd_exp || err)
+		re_cancel();
+}
+
+
+static void raw_close_handler(int err, void *arg)
+{
+	struct raw_test *rt = arg;
+
+	rt->closed = true;
+	rt->close_err = err;
+	re_cancel();
+}
+
+
+static void raw_conn_handler(const struct sa *peer, void *arg)
+{
+	struct raw_test *rt = arg;
+	int err;
+	(void)peer;
+
+	err = rtmp_accept(&rt->conn, rt->ts, NULL, raw_cmd_handler,
+			  raw_close_handler, rt);
+	if (err) {
+		rt->err = err;
+		re_cancel();
+	}
+}
+
+
+static void raw_estab_handler(void *arg)
+{
+	struct raw_test *rt = arg;
+	int err;
+
+	rt->mb->pos = 0;
+
+	err = tcp_send(rt->tc, rt->mb);
+	if (err) {
+		rt->err = err;
+		re_cancel();
+	}
+}
+
+
+static void raw_recv_handler(struct mbuf *mb, void *arg)
+{
+	(void)mb;
+	(void)arg;
+}
+
+
+static void raw_peer_close_handler(int err, void *arg)
+{
+	(void)err;
+	(void)arg;
+}
+
+
+/* Chunk with type 0 header. Chunk-id must be in the range 2-319 */
+static int raw_chunk(struct mbuf *mb, uint32_t chunk_id, uint8_t type,
+		     uint32_t msg_len, const uint8_t *pld, size_t len)
+{
+	int err;
+
+	if (chunk_id < 64) {
+		err  = mbuf_write_u8(mb, chunk_id);
+	}
+	else {
+		err  = mbuf_write_u8(mb, 0);
+		err |= mbuf_write_u8(mb, chunk_id - 64);
+	}
+
+	err |= mbuf_fill(mb, 0, 3);                   /* timestamp */
+	err |= mbuf_write_u8(mb, msg_len >> 16);
+	err |= mbuf_write_u16(mb, htons(msg_len & 0xffff));
+	err |= mbuf_write_u8(mb, type);
+	err |= mbuf_write_u32(mb, 0);                 /* stream-id */
+	if (len)
+		err |= mbuf_write_mem(mb, pld, len);
+
+	return err;
+}
+
+
+static int raw_set_chunk_size(struct mbuf *mb, uint32_t size)
+{
+	const uint32_t val = htonl(size);
+
+	return raw_chunk(mb, 2, RTMP_TYPE_SET_CHUNK_SIZE, sizeof(val),
+			 (const uint8_t *)&val, sizeof(val));
+}
+
+
+static const uint8_t raw_cmd[] = {
+	RTMP_AMF_TYPE_STRING, 0, 4, 't', 'e', 's', 't'
+};
+
+
+/* Command message with a number of nested containers */
+static int raw_nested(struct mbuf *mb, enum rtmp_amf_type type, size_t depth)
+{
+	struct mbuf *pld;
+	size_t i;
+	int err;
+
+	pld = mbuf_alloc(1024);
+	if (!pld)
+		return ENOMEM;
+
+	err = mbuf_write_mem(pld, raw_cmd, sizeof(raw_cmd));
+
+	for (i=0; i<depth; i++) {
+
+		err |= mbuf_write_u8(pld, type);
+
+		if (type == RTMP_AMF_TYPE_STRICT_ARRAY)
+			err |= mbuf_write_u32(pld, htonl(1));
+		else if (type == RTMP_AMF_TYPE_ECMA_ARRAY)
+			err |= mbuf_write_u32(pld, 0);
+
+		if (type != RTMP_AMF_TYPE_STRICT_ARRAY) {
+			err |= mbuf_write_u16(pld, htons(1));
+			err |= mbuf_write_u8(pld, 'a');
+		}
+	}
+
+	err |= mbuf_write_u8(pld, RTMP_AMF_TYPE_NULL);
+
+	if (type != RTMP_AMF_TYPE_STRICT_ARRAY) {
+		for (i=0; i<depth; i++) {
+			err |= mbuf_write_u16(pld, 0);
+			err |= mbuf_write_u8(pld, RTMP_AMF_TYPE_OBJECT_END);
+		}
+	}
+
+	err |= raw_set_chunk_size(mb, 65536);
+	err |= raw_chunk(mb, 3, RTMP_TYPE_AMF0, (uint32_t)pld->end,
+			 pld->buf, pld->end);
+
+	mem_deref(pld);
+
+	return err;
+}
+
+
+static struct mbuf *raw_alloc(void)
+{
+	struct mbuf *mb = mbuf_alloc(8192);
+
+	if (!mb)
+		return NULL;
+
+	/* C0 + C1 + C2 */
+	if (mbuf_write_u8(mb, 3) || mbuf_fill(mb, 0, 2 * 1536))
+		return mem_deref(mb);
+
+	return mb;
+}
+
+
+/*
+ * Send raw data to a server. The server must receive n_cmd commands,
+ * or close the connection with the given error.
+ */
+static int raw_run(struct mbuf *mb, unsigned n_cmd, int close_err)
+{
+	struct raw_test rt = {.mb = mb, .n_cmd_exp = n_cmd};
+	struct sa addr;
+	int err;
+
+	err = sa_set_str(&addr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = tcp_listen(&rt.ts, &addr, raw_conn_handler, &rt);
+	TEST_ERR(err);
+
+	err = tcp_local_get(rt.ts, &addr);
+	TEST_ERR(err);
+
+	err = tcp_connect(&rt.tc, &addr, raw_estab_handler, raw_recv_handler,
+			  raw_peer_close_handler, &rt);
+	TEST_ERR(err);
+
+	err = re_main_timeout(5000);
+	TEST_ERR(err);
+
+	err = rt.err;
+	TEST_ERR(err);
+
+	TEST_EQUALS(n_cmd, rt.n_cmd);
+	TEST_EQUALS(close_err != 0, rt.closed);
+	TEST_EQUALS(close_err, rt.close_err);
+
+ out:
+	mem_deref(rt.tc);
+	mem_deref(rt.conn);
+	mem_deref(rt.ts);
+
+	return err;
+}
+
+
+int test_rtmp_amf_depth(void)
+{
+	static const enum rtmp_amf_type typev[] = {
+		RTMP_AMF_TYPE_OBJECT,
+		RTMP_AMF_TYPE_ECMA_ARRAY,
+		RTMP_AMF_TYPE_STRICT_ARRAY,
+	};
+	static const struct {
+		size_t depth;
+		int err;
+	} testv[] = {
+		{    32, 0         },
+		{    33, EOVERFLOW },
+		{  5000, EOVERFLOW },
+	};
+	struct mbuf *mb = NULL;
+	size_t i, j;
+	int err = 0;
+
+	for (i=0; i<RE_ARRAY_SIZE(typev); i++) {
+		for (j=0; j<RE_ARRAY_SIZE(testv); j++) {
+
+			mb = raw_alloc();
+			if (!mb)
+				return ENOMEM;
+
+			err = raw_nested(mb, typev[i], testv[j].depth);
+			TEST_ERR(err);
+
+			err = raw_run(mb, testv[j].err ? 0 : 1,
+				      testv[j].err);
+			TEST_ERR(err);
+
+			mb = mem_deref(mb);
+		}
+	}
+
+ out:
+	mem_deref(mb);
+
+	return err;
+}
+
+
+int test_rtmp_chunk_limits(void)
+{
+	static const uint8_t pld[128] = {0};
+	struct mbuf *mb;
+	uint32_t i;
+	int err;
+
+	/* Message length: maximum is accepted, but not more */
+	mb = raw_alloc();
+	if (!mb)
+		return ENOMEM;
+
+	err  = raw_chunk(mb, 4, RTMP_TYPE_VIDEO, 524288, pld, sizeof(pld));
+	err |= raw_chunk(mb, 3, RTMP_TYPE_AMF0, sizeof(raw_cmd),
+			 raw_cmd, sizeof(raw_cmd));
+	TEST_ERR(err);
+
+	err = raw_run(mb, 1, 0);
+	TEST_ERR(err);
+
+	mem_deref(mb);
+	mb = raw_alloc();
+	if (!mb)
+		return ENOMEM;
+
+	err = raw_chunk(mb, 5, RTMP_TYPE_VIDEO, 524289, pld, sizeof(pld));
+	TEST_ERR(err);
+
+	err = raw_run(mb, 0, EOVERFLOW);
+	TEST_ERR(err);
+
+	/* Number of chunk streams: 64 are accepted, but not more */
+	mem_deref(mb);
+	mb = raw_alloc();
+	if (!mb)
+		return ENOMEM;
+
+	for (i=0; i<63; i++) {
+		err = raw_chunk(mb, 64 + i, RTMP_TYPE_VIDEO, 1000,
+				pld, sizeof(pld));
+		TEST_ERR(err);
+	}
+	err = raw_chunk(mb, 3, RTMP_TYPE_AMF0, sizeof(raw_cmd),
+			raw_cmd, sizeof(raw_cmd));
+	TEST_ERR(err);
+
+	err = raw_run(mb, 1, 0);
+	TEST_ERR(err);
+
+	mem_deref(mb);
+	mb = raw_alloc();
+	if (!mb)
+		return ENOMEM;
+
+	for (i=0; i<65; i++) {
+		err = raw_chunk(mb, 64 + i, RTMP_TYPE_VIDEO, 1000,
+				pld, sizeof(pld));
+		TEST_ERR(err);
+	}
+
+	err = raw_run(mb, 0, EOVERFLOW);
+	TEST_ERR(err);
+
+ out:
+	mem_deref(mb);
+
+	return err;
+}
+
+
+int test_rtmp_reassembly(void)
+{
+	enum { NUM_CMD = 5000 };
+	struct mbuf *mb;
+	unsigned i;
+	int err;
+
+	mb = raw_alloc();
+	if (!mb)
+		return ENOMEM;
+
+	/* The smallest chunk size is valid */
+	err = raw_set_chunk_size(mb, 1);
+	TEST_ERR(err);
+
+	/* Many small messages, not aligned to the TCP reads */
+	for (i=0; i<NUM_CMD; i++) {
+
+		size_t j;
+
+		/* Empty messages are ignored, for new and existing chunks */
+		err  = raw_chunk(mb, 4, RTMP_TYPE_AUDIO, 0, NULL, 0);
+		err |= mbuf_write_u8(mb, 3<<6 | 4);
+
+		err |= raw_chunk(mb, 3, RTMP_TYPE_AMF0, sizeof(raw_cmd),
+				 raw_cmd, 1);
+
+		for (j=1; j<sizeof(raw_cmd); j++) {
+			err |= mbuf_write_u8(mb, 3<<6 | 3);
+			err |= mbuf_write_u8(mb, raw_cmd[j]);
+		}
+		TEST_ERR(err);
+	}
+
+	err = raw_run(mb, NUM_CMD, 0);
+	TEST_ERR(err);
+
+ out:
+	mem_deref(mb);
+
+	return err;
+}
