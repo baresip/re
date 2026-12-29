@@ -469,6 +469,8 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
 	size_t pos;
 	int err = 0;
 
+	mem_ref(conn);
+
 	if (conn->mb) {
 		pos = conn->mb->pos;
 
@@ -588,6 +590,8 @@ static void tcp_recv_handler(struct mbuf *mb, void *arg)
  out:
 	if (err)
 		conn_close(conn, err);
+
+	mem_deref(conn);
 }
 
 

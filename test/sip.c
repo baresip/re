@@ -1182,6 +1182,159 @@ out:
 }
 
 
+struct flush_ack {
+	struct sip *sip;
+	struct tcp_conn *tc;
+	struct tmr tmr;
+	bool replied;
+	bool closed;
+	int err;
+};
+
+
+static int flush_ack_send(struct flush_ack *fa, const char *met)
+{
+	struct mbuf mb;
+	int err;
+
+	mbuf_init(&mb);
+	err = mbuf_printf(&mb,
+			  "%s sip:test@127.0.0.1 SIP/2.0\r\n"
+			  "Via: SIP/2.0/TCP 127.0.0.1;branch=z9hG4bKfa\r\n"
+			  "Max-Forwards: 70\r\n"
+			  "From: <sip:test@127.0.0.1>;tag=a\r\n"
+			  "To: <sip:test@127.0.0.1>\r\n"
+			  "Call-ID: flushack\r\n"
+			  "CSeq: 1 %s\r\n"
+			  "Content-Length: 0\r\n\r\n", met, met);
+	if (err)
+		goto out;
+
+	mb.pos = 0;
+	err = tcp_send(fa->tc, &mb);
+
+ out:
+	mbuf_reset(&mb);
+	return err;
+}
+
+
+static void flush_ack_estab_handler(void *arg)
+{
+	struct flush_ack *fa = arg;
+
+	fa->err = flush_ack_send(fa, "INVITE");
+	if (fa->err)
+		re_cancel();
+}
+
+
+static void flush_ack_recv_handler(struct mbuf *mb, void *arg)
+{
+	(void)mb;
+	(void)arg;
+}
+
+
+static void flush_ack_close_handler(int err, void *arg)
+{
+	struct flush_ack *fa = arg;
+
+	(void)err;
+	fa->closed = true;
+	re_cancel();
+}
+
+
+static void flush_ack_tmr_handler(void *arg)
+{
+	(void)arg;
+	re_cancel();
+}
+
+
+static bool flush_ack_req_handler(const struct sip_msg *msg, void *arg)
+{
+	struct flush_ack *fa = arg;
+
+	if (pl_strcmp(&msg->met, "INVITE"))
+		return false;
+
+	fa->err = sip_treply(NULL, fa->sip, msg, 480,
+			     "Temporarily Unavailable");
+	fa->replied = !fa->err;
+	re_cancel();
+
+	return true;
+}
+
+
+/* An ACK for a flushed connection must not free it while
+ * tcp_recv_handler() still reads it (#1687) */
+int test_sip_transp_flush_ack(void)
+{
+	struct flush_ack fa = {0};
+	struct sip_lsnr *lsnr = NULL;
+	struct sa laddr, srv;
+	int err;
+
+	tmr_init(&fa.tmr);
+
+	err = sa_set_str(&laddr, "127.0.0.1", 0);
+	TEST_ERR(err);
+
+	err = sip_alloc(&fa.sip, NULL, 32, 32, 32, "retest", NULL, NULL);
+	TEST_ERR(err);
+	err = sip_transp_add(fa.sip, SIP_TRANSP_TCP, &laddr);
+	TEST_ERR(err);
+	err = sip_listen(&lsnr, fa.sip, true, flush_ack_req_handler, &fa);
+	TEST_ERR(err);
+	err = sip_transp_laddr(fa.sip, &srv, SIP_TRANSP_TCP, NULL);
+	TEST_ERR(err);
+
+	err = tcp_connect(&fa.tc, &srv, flush_ack_estab_handler,
+			  flush_ack_recv_handler, flush_ack_close_handler,
+			  &fa);
+	TEST_ERR(err);
+
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	err = fa.err;
+	TEST_ERR(err);
+	ASSERT_TRUE(fa.replied);
+
+	/* the connection is now held only by the INVITE in the
+	 * completed server transaction */
+	sip_transp_flush(fa.sip);
+
+	/* the flushed connection must still be open */
+	tmr_start(&fa.tmr, 100, flush_ack_tmr_handler, &fa);
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	ASSERT_TRUE(!fa.closed);
+
+	err = flush_ack_send(&fa, "ACK");
+	TEST_ERR(err);
+
+	/* the ACK releases the transaction and the connection,
+	 * so the peer sees the connection close */
+	err = re_main_timeout(1000);
+	TEST_ERR(err);
+	ASSERT_TRUE(fa.closed);
+
+ out:
+	tmr_cancel(&fa.tmr);
+	mem_deref(fa.tc);
+	mem_deref(lsnr);
+	if (fa.sip) {
+		sip_close(fa.sip, false);
+		mem_deref(fa.sip);
+	}
+
+	return err;
+}
+
+
 #ifdef USE_TLS
 struct sip_transp_tls {
 	struct sip *sip;
